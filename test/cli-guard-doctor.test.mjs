@@ -47,7 +47,7 @@ test("CLI --help includes guard flags and new environment variables", (t) => {
   assert.match(res.stdout, /--doctor/);
   assert.match(
     res.stdout,
-    /AGY_MCP_DEFAULT_MODEL \(default gemini-4-hydrogen-high\)/,
+    /AGY_MCP_DEFAULT_MODEL \(default gemini-4-neon-high\)/,
   );
   assert.match(
     res.stdout,
@@ -239,7 +239,7 @@ test("CLI --doctor reports guard status (missing, outdated, installed) and permi
   );
   const cleanDoc = runCli(["--doctor"], tempHome);
   assert.equal(cleanDoc.status, 0);
-  assert.match(cleanDoc.stdout, /Default model:\s*gemini-4-hydrogen-high/);
+  assert.match(cleanDoc.stdout, /Default model:\s*gemini-4-neon-high/);
   assert.match(cleanDoc.stdout, /Subagent model:\s*gemini-4-argon-medium/);
   assert.match(cleanDoc.stdout, /Fast worker model:\s*gemini-4-argon-medium/);
   assert.match(

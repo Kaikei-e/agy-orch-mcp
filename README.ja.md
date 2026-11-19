@@ -35,7 +35,7 @@
 
 1. ツール呼び出し時（`antigravity_run` / `antigravity_continue`）に明示された `model` 引数
 2. サーバー環境変数 `AGY_MCP_DEFAULT_MODEL`（設定されている場合）
-3. サーバー組み込みの既定モデル（`gemini-4-hydrogen-high`）
+3. サーバー組み込みの既定モデル（`gemini-4-neon-high`）
 
 サブエージェントおよびバッチワーカーのモデル解決は以下の通りです：
 
@@ -251,7 +251,7 @@ git status --short
 | `AGY_MCP_BIN`                   | `agy`                                                 | CLI 実行ファイル名、または絶対パス・相対パス。                                                          |
 | `AGY_MCP_DEFAULT_WORKSPACE`     | サーバー実行時ディレクトリ                            | 既定のワークスペース。                                                                                  |
 | `AGY_MCP_ALLOWED_ROOT`          | 未設定                                                | 選択可能なワークスペースを制限する正規化ルートディレクトリ。                                            |
-| `AGY_MCP_DEFAULT_MODEL`         | `gemini-4-hydrogen-high`                              | 既定モデル slug。優先順位: 個別引数 `model` > `AGY_MCP_DEFAULT_MODEL` > `gemini-4-hydrogen-high`。      |
+| `AGY_MCP_DEFAULT_MODEL`         | `gemini-4-neon-high`                                  | 既定モデル slug。優先順位: 個別引数 `model` > `AGY_MCP_DEFAULT_MODEL` > `gemini-4-neon-high`。          |
 | `AGY_MCP_SUBAGENT_MODEL`        | `gemini-4-argon-medium`                               | サブエージェント / Swarm ワーカー用モデル slug（`--install-guard` のフックで適用）。                    |
 | `AGY_MCP_FAST_MODEL`            | `AGY_MCP_SUBAGENT_MODEL`（`gemini-4-argon-medium`）   | バッチタスクで `worker.tier: "fast"` が指定された際のモデル slug。                                      |
 | `AGY_MCP_REASONING_MODEL`       | `gemini-4-carbon-high`                                | `worker.tier: "reasoning"` または修復エスカレーション時のモデル slug。                                  |

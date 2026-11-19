@@ -9,7 +9,7 @@ import { DEFAULT_SERVER_LIMITS } from "./domain/limits.js";
 
 export type ToolSurface = "all" | "batch";
 
-export const DEFAULT_MODEL = "gemini-4-hydrogen-high";
+export const DEFAULT_MODEL = "gemini-4-neon-high";
 export const DEFAULT_SUBAGENT_MODEL = "gemini-4-argon-medium";
 export const DEFAULT_REASONING_MODEL = "gemini-4-carbon-high";
 
