@@ -127,7 +127,7 @@ The server runs up to eight `agy` commands concurrently by default (`AGY_MCP_MAX
 ## Requirements
 
 - Node.js 22 or newer
-- pnpm 10 or newer (the repository pins pnpm 10.34.9)
+- pnpm 12 or newer (the repository pins pnpm 12.21.0)
 - An installed, authenticated Antigravity CLI available as `agy`, or an executable path supplied through `AGY_MCP_BIN`
 - A workspace that Antigravity is allowed to use
 
