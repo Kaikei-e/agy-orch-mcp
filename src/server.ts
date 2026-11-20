@@ -169,7 +169,20 @@ export function createServer(config: Config, runner: ProcessRunner): McpServer {
     );
   }
 
-  void pruneEnvRoots(config.envRoot).catch(() => {});
+  const envMaxAgeMs = config.envTtlHours * 3_600_000;
+  const runEnvPrune = () => {
+    void pruneEnvRoots(config.envRoot, { maxAgeMs: envMaxAgeMs }).catch(
+      () => {},
+    );
+  };
+  runEnvPrune();
+  const envPruneInterval = setInterval(runEnvPrune, 3_600_000);
+  envPruneInterval.unref();
+  const prevOnClose = server.server.onclose;
+  server.server.onclose = () => {
+    clearInterval(envPruneInterval);
+    prevOnClose?.();
+  };
 
   const store = new ArtifactStore(
     config.defaultWorkspace,

@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- `AGY_MCP_ENV_ISOLATION=full` now points pure package and build caches (`GOCACHE`, `GOMODCACHE`, `npm_config_cache`, `npm_config_store_dir`, `BUN_INSTALL_CACHE_DIR`, `PIP_CACHE_DIR`, `UV_CACHE_DIR`) at a shared bridge-wide `AGY_MCP_CACHE_ROOT` (default `<dirname(AGY_MCP_ENV_ROOT)>/cache`) instead of duplicating them per conversation, while keeping install targets, `GOPATH`, and `CARGO_HOME` per conversation.
+- `runAgy` now removes unrenamed `pending-*` env directories in `finally` on failure/missing `conversation_id`, refreshes env directory `mtime` at turn start and completion, and `pruneEnvRoots` runs both at startup and hourly (`AGY_MCP_ENV_TTL_HOURS`, default `24`, range `1`–`720`) with a 1-hour `pending-*` TTL and atomic `.trash-*` rename-before-remove.
 - Built-in default model is now `gemini-4-neon-high` (`AGY_MCP_DEFAULT_MODEL`), and the batch `reasoning` tier (escalated repairs) defaults to `gemini-4-carbon-high` (`AGY_MCP_REASONING_MODEL`) instead of falling back to the default model. Escalation is skipped when the reasoning tier resolves to the fast-tier model, and `--doctor` reports the reasoning worker model.
 
 ### Added

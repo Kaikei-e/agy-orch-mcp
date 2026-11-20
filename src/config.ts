@@ -35,6 +35,8 @@ export interface Config {
   envIsolation: IsolationMode;
   tasks: boolean;
   envRoot: string;
+  cacheRoot: string;
+  envTtlHours: number;
 }
 
 function directory(value: string): string {
@@ -80,6 +82,7 @@ export function loadConfig(
     "AGY_MCP_DEFAULT_WORKSPACE",
     "AGY_MCP_ALLOWED_ROOT",
     "AGY_MCP_ENV_ROOT",
+    "AGY_MCP_CACHE_ROOT",
   ] as const) {
     if (env[key] !== undefined && (!env[key].trim() || env[key].includes("\0")))
       throw new Error(`${key} must not be blank`);
@@ -108,6 +111,24 @@ export function loadConfig(
     env.AGY_MCP_ENV_ROOT !== undefined
       ? path.resolve(cwd, env.AGY_MCP_ENV_ROOT)
       : path.join(stateHome, "agy-orch", "env");
+  const cacheRoot =
+    env.AGY_MCP_CACHE_ROOT !== undefined
+      ? path.resolve(cwd, env.AGY_MCP_CACHE_ROOT)
+      : path.join(path.dirname(envRoot), "cache");
+  const relCache = path.relative(envRoot, cacheRoot);
+  if (
+    relCache === "" ||
+    (relCache !== ".." &&
+      !relCache.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relCache))
+  ) {
+    throw new Error(
+      `AGY_MCP_CACHE_ROOT must not equal or lie inside AGY_MCP_ENV_ROOT: ${cacheRoot}`,
+    );
+  }
+  // Minimum 1 hour keeps cross-process GC safe: runAgy refreshes mtime at turn
+  // start and end, so an in-flight directory is at most ~30 minutes old.
+  const envTtlHours = integer(env, "AGY_MCP_ENV_TTL_HOURS", 24, 1, 720);
   const full = env.AGY_MCP_ALLOW_FULL_AUTONOMY ?? "false";
   if (full !== "true" && full !== "false")
     throw new Error("AGY_MCP_ALLOW_FULL_AUTONOMY must be true or false");
@@ -214,6 +235,8 @@ export function loadConfig(
     envIsolation: envIsolationRaw,
     tasks: tasksRaw === "auto",
     envRoot,
+    cacheRoot,
+    envTtlHours,
   };
   resolveWorkspace(undefined, config);
   return config;

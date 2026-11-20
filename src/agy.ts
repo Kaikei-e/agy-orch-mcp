@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, renameSync } from "node:fs";
+import { utimes } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Config } from "./config.js";
@@ -229,6 +230,15 @@ function isSafePathSegment(value: string): boolean {
   );
 }
 
+async function touchEnvRoot(dir: string): Promise<void> {
+  const now = new Date();
+  try {
+    await utimes(dir, now, now);
+  } catch {
+    // Best-effort keep-alive; ignore ENOENT or transient filesystem errors.
+  }
+}
+
 // agy tells the model not to rephrase a denied command, so a retry only
 // succeeds when the follow-up names a concrete permitted alternative.
 function deniedGuidance(commands: string[] | undefined): string {
@@ -295,18 +305,6 @@ export async function runAgy(
     }
   }
 
-  const runnerEnv: Record<string, string> = {
-    ...(config.envIsolation !== "off" && runRoot
-      ? isolatedEnv(config.envIsolation, runRoot)
-      : {}),
-    ...(resolvedOptions.autonomy !== "full" && config.guard
-      ? { [GUARD_ENV]: "1" }
-      : {}),
-    ...(config.subagentModel
-      ? { [SUBAGENT_MODEL_ENV]: config.subagentModel }
-      : {}),
-  };
-
   let runId = resolvedOptions.runId;
   const traceId = resolvedOptions.traceId ?? `tr_${randomUUID().slice(0, 8)}`;
 
@@ -317,88 +315,132 @@ export async function runAgy(
     resolvedOptions.store &&
     (resolvedOptions.returnMode === "digest" || resolvedOptions.runId);
 
-  if (wantsStore) {
-    runId ??= `run_${randomUUID().slice(0, 12)}`;
-    try {
-      resolvedOptions.store!.initRun(runId, resolvedOptions.workspace);
-    } catch {
-      // ignore
-    }
-  }
-
   let pending = "";
   let lastProgress = 0;
   const startedAt = Date.now();
+  let turnSeconds = 0;
 
   const rawStdout: string[] = [];
   const rawStderr: string[] = [];
 
-  const processResult = await runner.run({
-    bin: config.bin,
-    args: buildArgs(resolvedOptions),
-    cwd: resolvedOptions.workspace,
-    timeoutMs: (turnLimitSec + 60) * 1_000,
-    maxBufferBytes: config.maxBufferBytes,
-    maxArtifactBytes: 50 * 1024 * 1024,
-    signal: resolvedOptions.signal,
-    lockKey: resolvedOptions.conversationId?.toLowerCase(),
-    ...(Object.keys(runnerEnv).length > 0 ? { env: runnerEnv } : {}),
-    queueTimeoutMs: resolvedOptions.queueTimeoutMs,
-    onQueued: resolvedOptions.onQueued,
-    onStdout: (chunk) => {
-      if (wantsStore) rawStdout.push(chunk);
-      pending += chunk;
-      let newline: number;
-      while ((newline = pending.indexOf("\n")) >= 0) {
-        const line = pending.slice(0, newline);
-        pending = pending.slice(newline + 1);
-        try {
-          const event = record(JSON.parse(line));
-          if (
-            event?.event === "step_update" &&
-            Date.now() - lastProgress >= 1_000
-          ) {
-            lastProgress = Date.now();
-            resolvedOptions.onProgress?.("Antigravity is processing the task");
+  let pendingRenamed = false;
+  let finalEnvRoot: string | undefined =
+    pendingRoot === undefined ? runRoot : undefined;
+  let processResult;
+  let parsed;
+  const ledger = new StreamLedger();
+
+  try {
+    const runnerEnv: Record<string, string> = {
+      ...(config.envIsolation !== "off" && runRoot
+        ? isolatedEnv(config.envIsolation, runRoot, config.cacheRoot)
+        : {}),
+      ...(resolvedOptions.autonomy !== "full" && config.guard
+        ? { [GUARD_ENV]: "1" }
+        : {}),
+      ...(config.subagentModel
+        ? { [SUBAGENT_MODEL_ENV]: config.subagentModel }
+        : {}),
+    };
+
+    if (runRoot) {
+      await touchEnvRoot(runRoot);
+    }
+
+    if (wantsStore) {
+      runId ??= `run_${randomUUID().slice(0, 12)}`;
+      try {
+        resolvedOptions.store!.initRun(runId, resolvedOptions.workspace);
+      } catch {
+        // ignore
+      }
+    }
+
+    processResult = await runner.run({
+      bin: config.bin,
+      args: buildArgs(resolvedOptions),
+      cwd: resolvedOptions.workspace,
+      timeoutMs: (turnLimitSec + 60) * 1_000,
+      maxBufferBytes: config.maxBufferBytes,
+      maxArtifactBytes: 50 * 1024 * 1024,
+      signal: resolvedOptions.signal,
+      lockKey: resolvedOptions.conversationId?.toLowerCase(),
+      ...(Object.keys(runnerEnv).length > 0 ? { env: runnerEnv } : {}),
+      queueTimeoutMs: resolvedOptions.queueTimeoutMs,
+      onQueued: resolvedOptions.onQueued,
+      onStdout: (chunk) => {
+        if (wantsStore) rawStdout.push(chunk);
+        pending += chunk;
+        let newline: number;
+        while ((newline = pending.indexOf("\n")) >= 0) {
+          const line = pending.slice(0, newline);
+          pending = pending.slice(newline + 1);
+          try {
+            const event = record(JSON.parse(line));
+            if (
+              event?.event === "step_update" &&
+              Date.now() - lastProgress >= 1_000
+            ) {
+              lastProgress = Date.now();
+              resolvedOptions.onProgress?.(
+                "Antigravity is processing the task",
+              );
+            }
+          } catch {
+            /* ignore */
           }
+        }
+      },
+      onStderr: (chunk) => {
+        if (wantsStore) rawStderr.push(chunk);
+      },
+    });
+
+    turnSeconds = Math.round((Date.now() - startedAt) / 100) / 10;
+
+    for (const line of processResult.stdout.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      try {
+        ledger.push(JSON.parse(line));
+      } catch {
+        /* ignore */
+      }
+    }
+
+    parsed = parseAgyOutput(processResult.stdout);
+
+    if (
+      pendingRoot !== undefined &&
+      parsed.conversationId &&
+      isSafePathSegment(parsed.conversationId)
+    ) {
+      const targetRoot = path.join(config.envRoot, parsed.conversationId);
+      if (existsSync(targetRoot)) {
+        await removeIsolatedEnv(pendingRoot);
+        finalEnvRoot = targetRoot;
+      } else {
+        try {
+          renameSync(pendingRoot, targetRoot);
+          pendingRenamed = true;
+          finalEnvRoot = targetRoot;
         } catch {
-          /* ignore */
+          await removeIsolatedEnv(pendingRoot);
+          if (existsSync(targetRoot)) {
+            finalEnvRoot = targetRoot;
+          }
         }
       }
-    },
-    onStderr: (chunk) => {
-      if (wantsStore) rawStderr.push(chunk);
-    },
-  });
-
-  const turnSeconds = Math.round((Date.now() - startedAt) / 100) / 10;
-
-  const ledger = new StreamLedger();
-  for (const line of processResult.stdout.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    try {
-      ledger.push(JSON.parse(line));
-    } catch {
-      /* ignore */
     }
-  }
-
-  const parsed = parseAgyOutput(processResult.stdout);
-
-  if (
-    pendingRoot !== undefined &&
-    parsed.conversationId &&
-    isSafePathSegment(parsed.conversationId)
-  ) {
-    const targetRoot = path.join(config.envRoot, parsed.conversationId);
-    if (existsSync(targetRoot)) {
-      await removeIsolatedEnv(pendingRoot);
-    } else {
-      try {
-        renameSync(pendingRoot, targetRoot);
-      } catch {
-        await removeIsolatedEnv(pendingRoot);
-      }
+  } finally {
+    if (
+      pendingRoot !== undefined &&
+      !pendingRenamed &&
+      existsSync(pendingRoot)
+    ) {
+      await removeIsolatedEnv(pendingRoot).catch(() => {});
+    }
+    if (finalEnvRoot) {
+      await touchEnvRoot(finalEnvRoot);
     }
   }
 

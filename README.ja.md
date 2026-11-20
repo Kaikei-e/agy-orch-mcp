@@ -63,10 +63,10 @@
   - またブリッジは `safe` / `sandbox` 時に常に固定の deny ルール（`command(git push)` および変更系 `command(gh ...)`）を `--settings` で渡します（ユーザーの allow リストとマージされます）。
   - `agy-orch-mcp --doctor` はガードフックの状態（`installed` / `missing` / `outdated`）と `~/.gemini/antigravity-cli/settings.json` のパーミッション監査（`high` / `medium` / `low`）を表示します。`AGY_MCP_GUARD=off` で無効化できます。
 - **会話単位の環境分離 (`AGY_MCP_ENV_ISOLATION`)**:
-  - `AGY_MCP_ENV_ISOLATION=full`（既定）| `install` | `off` とルート `AGY_MCP_ENV_ROOT`（既定 `<XDG_STATE_HOME または ~/.local/state>/agy-orch/env`）で制御します。会話ごとに 1 ディレクトリ（`<AGY_MCP_ENV_ROOT>/<conversation_id>`）を作成して `antigravity_continue` で再利用し、サーバー起動時に 24 時間以上経過したディレクトリを自動削除します。
+  - `AGY_MCP_ENV_ISOLATION=full`（既定）| `install` | `off`、ルート `AGY_MCP_ENV_ROOT`（既定 `<XDG_STATE_HOME または ~/.local/state>/agy-orch/env`）、および共有キャッシュルート `AGY_MCP_CACHE_ROOT`（既定 `<dirname(AGY_MCP_ENV_ROOT)>/cache`、すなわち `<XDG_STATE_HOME または ~/.local/state>/agy-orch/cache`）で制御します。会話ごとに 1 ディレクトリ（`<AGY_MCP_ENV_ROOT>/<conversation_id>`）を作成して `antigravity_continue` で再利用し、ターン開始時と終了時に `mtime` を更新します。`conversation_id` が得られず終了・失敗・キャンセルされた場合の `pending-*` ディレクトリは即座に削除され、残存した `pending-*`（1 時間超）と非アクティブな会話ディレクトリ（`AGY_MCP_ENV_TTL_HOURS` 超、既定 `24`、範囲 `1`–`720`）はサーバー起動時および 1 時間ごとに GC されます。
   - `install`（および `full`）で設定される変数: `GOBIN`、`npm_config_prefix`、`BUN_INSTALL`、`PNPM_HOME`、`CARGO_INSTALL_ROOT`、`PYTHONUSERBASE`、`CHOKIDAR_USEPOLLING=1`、`WATCHPACK_POLLING=true`（ファイルウォッチャーはポーリングを使用）、および各 `bin` ディレクトリを先頭に追加した `PATH`。
-  - `full` で追加設定される変数: `GOPATH`、`GOMODCACHE`、`GOCACHE`、`npm_config_cache`、`npm_config_store_dir`、`BUN_INSTALL_CACHE_DIR`、`CARGO_HOME`、`PIP_CACHE_DIR`、`UV_CACHE_DIR`。
-  - トレードオフ: `full` モードは会話ごとにモジュールや crate を再ダウンロードし、`CARGO_HOME` の分離により `~/.cargo/config.toml` が参照されなくなります。これが問題になる場合は `AGY_MCP_ENV_ISOLATION=install` を使用してください。
+  - `full` で追加設定される変数: 会話単位に `GOPATH` と `CARGO_HOME` を維持しつつ、純粋なキャッシュは `AGY_MCP_CACHE_ROOT` 配下の共有サブディレクトリへ向けます: `GOCACHE`（`go-build`）、`GOMODCACHE`（`go-mod`）、`npm_config_cache`（`npm`）、`npm_config_store_dir`（`pnpm-store`）、`BUN_INSTALL_CACHE_DIR`（`bun`）、`PIP_CACHE_DIR`（`pip`）、`UV_CACHE_DIR`（`uv`）。なお、Go のビルドキャッシュ（`GOCACHE`）は数日間使われないエントリを自動で整理しますが、その他の共有キャッシュ（`go-mod`、`npm`、`pnpm-store`、`bun`、`pip`、`uv`）はブリッジによって削除されず、取得されたすべてのバージョンが保持されます。手動で削除するには `AGY_MCP_CACHE_ROOT` 配下のサブディレクトリを削除してください（読み取り専用の Go モジュールキャッシュは `GOMODCACHE=<AGY_MCP_CACHE_ROOT>/go-mod go clean -modcache` を実行するか、`chmod -R u+w` で書き込み権限を付与してから削除してください）。
+  - トレードオフ: `full` モードでは `CARGO_HOME` が会話ごとに分離されるため Rust crate が会話ごとに再ダウンロードされ、`~/.cargo/config.toml` が参照されなくなります。ユーザーの Cargo 設定が必要な場合は `AGY_MCP_ENV_ISOLATION=install` を使用してください。
 - **エビデンス・事前警告・ブリッジによるステータス分類**:
   - **機械抽出されたコマンド台帳 (`verified_outputs`)**: `agy` のイベントストリームから `run_command` の実行記録を機械抽出し、`verified_outputs`（`step_index`、`command`、`status` `completed` | `failed` | `denied` | `background` | `running`、`exit_code`、`output_tail`、`error`、`full_output_path`、`background_task_id`、`duration_seconds`）として返します。ホストは応答本文に引用されたコマンドではなく `verified_outputs` を信頼してください。
   - **構造化ハンドオフ (`return_mode: "structured"`)**: `--json-schema`（`src/handoff-schema.ts`: `summary`、`changes`、`verification`、`facts`、`side_effects`、`blockers`）を渡し、パース結果のオブジェクトを `handoff`（失敗時は `handoff_error`）として返します（生テキストも `response` に保持されます）。
@@ -265,7 +265,9 @@ git status --short
 | `AGY_MCP_ALLOW_FULL_AUTONOMY`   | `false`                                               | `true` に設定すると `autonomy: "full"` の呼び出しを許可。                                               |
 | `AGY_MCP_GUARD`                 | `on`                                                  | コマンドガード（`on` または `off`）。`on` 時は `AGY_ORCH_MCP_GUARD=1` を設定しガード状態を確認。        |
 | `AGY_MCP_ENV_ISOLATION`         | `full`                                                | 会話単位の環境分離モード（`full`、`install`、`off`）。                                                  |
-| `AGY_MCP_ENV_ROOT`              | `<XDG_STATE_HOME または ~/.local/state>/agy-orch/env` | 会話単位の分離環境のルートディレクトリ（起動時に 24 時間超のものを削除）。                              |
+| `AGY_MCP_ENV_ROOT`              | `<XDG_STATE_HOME または ~/.local/state>/agy-orch/env` | 会話単位の分離環境のルートディレクトリ（起動時および 1 時間ごとに古いものを削除）。                     |
+| `AGY_MCP_CACHE_ROOT`            | `<dirname(AGY_MCP_ENV_ROOT)>/cache`                   | `full` モードで Go / npm / pnpm / bun / pip / uv のキャッシュを共有するルートディレクトリ。             |
+| `AGY_MCP_ENV_TTL_HOURS`         | `24`                                                  | 会話単位の分離環境を削除するまでの非アクティブ保持時間（時間単位、`1`〜`720`）。                        |
 | `AGY_MCP_TASKS`                 | `auto`                                                | MCP Tasks 拡張（`io.modelcontextprotocol/tasks`, revision `2026-07-28`）: `auto`（既定）または `off`。  |
 | `AGY_ORCH_STORAGE_DIR`          | 未設定                                                | artifact store およびテレメトリの保存先ディレクトリ（既定は XDG state/cache パス）。                    |
 

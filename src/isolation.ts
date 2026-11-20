@@ -1,12 +1,19 @@
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { chmod, lstat, readdir, rm } from "node:fs/promises";
+import { chmod, lstat, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 
 export type IsolationMode = "full" | "install" | "off";
 
+export interface PruneEnvOptions {
+  maxAgeMs?: number;
+  pendingMaxAgeMs?: number;
+}
+
 export function isolatedEnv(
   mode: IsolationMode,
   runRoot: string,
+  cacheRoot: string,
 ): Record<string, string> {
   if (mode === "off") return {};
 
@@ -50,33 +57,33 @@ export function isolatedEnv(
 
   if (mode === "full") {
     const goPath = path.join(runRoot, "go");
-    const goModCache = path.join(runRoot, "go", "pkg", "mod");
-    const goCache = path.join(runRoot, "go", "cache");
-    const npmCache = path.join(runRoot, "npm-cache");
-    const pnpmStore = path.join(runRoot, "pnpm-store");
-    const bunCache = path.join(runRoot, "bun-cache");
     const cargoHome = path.join(runRoot, "cargo-home");
-    const pipCache = path.join(runRoot, "pip-cache");
-    const uvCache = path.join(runRoot, "uv-cache");
+    const goCache = path.join(cacheRoot, "go-build");
+    const goModCache = path.join(cacheRoot, "go-mod");
+    const npmCache = path.join(cacheRoot, "npm");
+    const pnpmStore = path.join(cacheRoot, "pnpm-store");
+    const bunCache = path.join(cacheRoot, "bun");
+    const pipCache = path.join(cacheRoot, "pip");
+    const uvCache = path.join(cacheRoot, "uv");
 
     env.GOPATH = goPath;
+    env.CARGO_HOME = cargoHome;
     env.GOMODCACHE = goModCache;
     env.GOCACHE = goCache;
     env.npm_config_cache = npmCache;
     env.npm_config_store_dir = pnpmStore;
     env.BUN_INSTALL_CACHE_DIR = bunCache;
-    env.CARGO_HOME = cargoHome;
     env.PIP_CACHE_DIR = pipCache;
     env.UV_CACHE_DIR = uvCache;
 
     dirsToCreate.push(
       goPath,
+      cargoHome,
       goModCache,
       goCache,
       npmCache,
       pnpmStore,
       bunCache,
-      cargoHome,
       pipCache,
       uvCache,
     );
@@ -116,8 +123,11 @@ export async function removeIsolatedEnv(runRoot: string): Promise<void> {
 
 export async function pruneEnvRoots(
   envRoot: string,
-  maxAgeMs = 24 * 3600_000,
+  options: PruneEnvOptions = {},
 ): Promise<void> {
+  const maxAgeMs = options.maxAgeMs ?? 24 * 3600_000;
+  const pendingMaxAgeMs = options.pendingMaxAgeMs ?? 3600_000;
+
   let entries;
   try {
     entries = await readdir(envRoot, { withFileTypes: true });
@@ -129,16 +139,44 @@ export async function pruneEnvRoots(
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
     const full = path.join(envRoot, entry.name);
-    let st;
     try {
-      st = await lstat(full);
+      if (entry.name.startsWith(".")) {
+        if (entry.name.startsWith(".trash-")) {
+          await removeIsolatedEnv(full);
+        }
+        continue;
+      }
+
+      let st;
+      try {
+        st = await lstat(full);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        throw error;
+      }
+      if (!st.isDirectory() || st.isSymbolicLink()) continue;
+
+      const limitMs = entry.name.startsWith("pending-")
+        ? pendingMaxAgeMs
+        : maxAgeMs;
+      if (now - st.mtimeMs > limitMs) {
+        const trashPath = path.join(
+          envRoot,
+          `.trash-${entry.name}-${randomUUID()}`,
+        );
+        try {
+          await rename(full, trashPath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+          throw error;
+        }
+        await removeIsolatedEnv(trashPath);
+      }
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-      throw error;
-    }
-    if (!st.isDirectory() || st.isSymbolicLink()) continue;
-    if (now - st.mtimeMs > maxAgeMs) {
-      await removeIsolatedEnv(full);
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(
+        `agy-orch-mcp: pruneEnvRoots failed for ${entry.name}: ${message}\n`,
+      );
     }
   }
 }
