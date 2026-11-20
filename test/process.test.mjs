@@ -8,13 +8,15 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { parseAgyOutput, runAgy } from "../dist/agy.js";
 import { loadConfig } from "../dist/config.js";
 import {
@@ -22,11 +24,20 @@ import {
   guardHookCommand,
   installGuard,
 } from "../dist/guard.js";
+import { isolatedEnv } from "../dist/isolation.js";
 import { ProcessRunner } from "../dist/process.js";
 import { transcriptPath } from "../dist/transcript.js";
 
 const fixture = fileURLToPath(new URL("./fixtures/agy.mjs", import.meta.url));
-const config = loadConfig({ AGY_MCP_BIN: fixture });
+const defaultTestStateRoot = mkdtempSync(
+  path.join(os.tmpdir(), "agy-process-state-"),
+);
+const defaultTestEnvRoot = path.join(defaultTestStateRoot, "env");
+after(() => rmSync(defaultTestStateRoot, { recursive: true, force: true }));
+const config = loadConfig({
+  AGY_MCP_BIN: fixture,
+  AGY_MCP_ENV_ROOT: defaultTestEnvRoot,
+});
 const options = (prompt, extra = {}) => ({
   bin: process.execPath,
   args: [fixture, "-p", prompt],
@@ -746,11 +757,12 @@ test("runAgy sets guard env, emits missing-guard and prompt preflight warnings, 
 });
 
 test("runAgy manages isolated env roots: pending rename on new turn, remove if target exists, reuse on continuation", async (t) => {
-  const tempEnvRoot = mkdtempSync(path.join(os.tmpdir(), "agy-env-root-"));
+  const tempStateRoot = mkdtempSync(path.join(os.tmpdir(), "agy-env-root-"));
+  const tempEnvRoot = path.join(tempStateRoot, "env");
   const runner = new ProcessRunner();
   t.after(async () => {
     await runner.close();
-    rmSync(tempEnvRoot, { recursive: true, force: true });
+    rmSync(tempStateRoot, { recursive: true, force: true });
   });
 
   const isoConfig = loadConfig({
@@ -759,6 +771,8 @@ test("runAgy manages isolated env roots: pending rename on new turn, remove if t
     AGY_MCP_ENV_ROOT: tempEnvRoot,
     AGY_MCP_GUARD: "off",
   });
+  assert.notEqual(path.dirname(isoConfig.envRoot), os.tmpdir());
+  assert.equal(isoConfig.cacheRoot, path.join(tempStateRoot, "cache"));
 
   // New turn creates pending-<id> and renames to <envRoot>/<conversation_id>
   const first = await runAgy(
@@ -889,4 +903,188 @@ test("runAgy structuredHandoff parses valid handoff and records handoffError on 
   assert.equal(queuedRes.ok, true);
   assert.deepEqual(queuedPositions, [2]);
   assert.equal(queuedRes.queueWaitSeconds, 1.25);
+});
+
+test("runAgy removes pending dir on SPAWN_ERROR and outputs without conversation_id", async (t) => {
+  const tempStateRoot = mkdtempSync(path.join(os.tmpdir(), "agy-env-pending-"));
+  const tempEnvRoot = path.join(tempStateRoot, "env");
+  const runner = new ProcessRunner();
+  t.after(async () => {
+    await runner.close();
+    rmSync(tempStateRoot, { recursive: true, force: true });
+  });
+
+  const missingBinConfig = loadConfig({
+    AGY_MCP_BIN: "/missing-agy-test",
+    AGY_MCP_ENV_ISOLATION: "full",
+    AGY_MCP_ENV_ROOT: tempEnvRoot,
+    AGY_MCP_GUARD: "off",
+  });
+  assert.equal(missingBinConfig.cacheRoot, path.join(tempStateRoot, "cache"));
+  const spawnErrRes = await runAgy(
+    { prompt: "ok", workspace: process.cwd() },
+    missingBinConfig,
+    runner,
+  );
+  assert.equal(spawnErrRes.status, "SPAWN_ERROR");
+  assert.deepEqual(
+    readdirSync(tempEnvRoot).filter((name) => name.startsWith("pending-")),
+    [],
+  );
+
+  const fixtureConfig = loadConfig({
+    AGY_MCP_BIN: fixture,
+    AGY_MCP_ENV_ISOLATION: "full",
+    AGY_MCP_ENV_ROOT: tempEnvRoot,
+    AGY_MCP_GUARD: "off",
+  });
+  const noIdRes = await runAgy(
+    { prompt: "malformed", workspace: process.cwd() },
+    fixtureConfig,
+    runner,
+  );
+  assert.equal(noIdRes.conversationId, undefined);
+  assert.deepEqual(
+    readdirSync(tempEnvRoot).filter((name) => name.startsWith("pending-")),
+    [],
+  );
+});
+
+test("runAgy removes pending dir when isolatedEnv throws and propagates the error", async (t) => {
+  const tempStateRoot = mkdtempSync(
+    path.join(os.tmpdir(), "agy-env-iso-throw-"),
+  );
+  const tempEnvRoot = path.join(tempStateRoot, "env");
+  const cacheBlocker = path.join(tempStateRoot, "cache-blocker");
+  writeFileSync(cacheBlocker, "not-a-directory");
+  const runner = new ProcessRunner();
+  t.after(async () => {
+    await runner.close();
+    rmSync(tempStateRoot, { recursive: true, force: true });
+  });
+
+  const brokenCacheConfig = loadConfig({
+    AGY_MCP_BIN: fixture,
+    AGY_MCP_ENV_ISOLATION: "full",
+    AGY_MCP_ENV_ROOT: tempEnvRoot,
+    AGY_MCP_CACHE_ROOT: cacheBlocker,
+    AGY_MCP_GUARD: "off",
+  });
+
+  await assert.rejects(() =>
+    runAgy(
+      { prompt: "ok", workspace: process.cwd() },
+      brokenCacheConfig,
+      runner,
+    ),
+  );
+  assert.deepEqual(
+    readdirSync(tempEnvRoot).filter((name) => name.startsWith("pending-")),
+    [],
+  );
+});
+
+test("runAgy refreshes mtime of conversation env dir on continue", async (t) => {
+  const tempStateRoot = mkdtempSync(
+    path.join(os.tmpdir(), "agy-env-keepalive-"),
+  );
+  const tempEnvRoot = path.join(tempStateRoot, "env");
+  const runner = new ProcessRunner();
+  t.after(async () => {
+    await runner.close();
+    rmSync(tempStateRoot, { recursive: true, force: true });
+  });
+
+  const isoConfig = loadConfig({
+    AGY_MCP_BIN: fixture,
+    AGY_MCP_ENV_ISOLATION: "full",
+    AGY_MCP_ENV_ROOT: tempEnvRoot,
+    AGY_MCP_GUARD: "off",
+  });
+
+  const first = await runAgy(
+    { prompt: "new-turn", workspace: process.cwd() },
+    isoConfig,
+    runner,
+  );
+  assert.equal(first.ok, true);
+  assert.ok(first.conversationId);
+
+  const convDir = path.join(tempEnvRoot, first.conversationId);
+  const twoDaysAgoMs = Date.now() - 48 * 3600_000;
+  const twoDaysAgo = new Date(twoDaysAgoMs);
+  utimesSync(convDir, twoDaysAgo, twoDaysAgo);
+  assert.ok(statSync(convDir).mtimeMs < Date.now() - 47 * 3600_000);
+
+  const cont = await runAgy(
+    {
+      prompt: "continue-turn",
+      workspace: process.cwd(),
+      conversationId: first.conversationId,
+    },
+    isoConfig,
+    runner,
+  );
+  assert.equal(cont.ok, true);
+  assert.ok(
+    statSync(convDir).mtimeMs > Date.now() - 60_000,
+    "continuation must refresh conversation env directory mtime",
+  );
+});
+
+test("runAgy refreshes mtime at start of continuation while child is still in flight", async (t) => {
+  const tempStateRoot = mkdtempSync(
+    path.join(os.tmpdir(), "agy-env-inflight-"),
+  );
+  const tempEnvRoot = path.join(tempStateRoot, "env");
+  const barrierFile = path.join(tempStateRoot, "barrier");
+  const runner = new ProcessRunner();
+  t.after(async () => {
+    writeFileSync(`${barrierFile}.release`, "");
+    await runner.close();
+    rmSync(tempStateRoot, { recursive: true, force: true });
+  });
+
+  const isoConfig = loadConfig({
+    AGY_MCP_BIN: fixture,
+    AGY_MCP_ENV_ISOLATION: "full",
+    AGY_MCP_ENV_ROOT: tempEnvRoot,
+    AGY_MCP_GUARD: "off",
+  });
+
+  const convId = randomUUID();
+  const convDir = path.join(tempEnvRoot, convId);
+  isolatedEnv("full", convDir, isoConfig.cacheRoot);
+  const twoDaysAgo = new Date(Date.now() - 48 * 3600_000);
+  utimesSync(convDir, twoDaysAgo, twoDaysAgo);
+  assert.ok(statSync(convDir).mtimeMs < Date.now() - 47 * 3600_000);
+
+  const inFlight = runAgy(
+    {
+      prompt: `wait:${barrierFile}`,
+      workspace: process.cwd(),
+      conversationId: convId,
+    },
+    isoConfig,
+    runner,
+  );
+
+  for (let i = 0; i < 150; i++) {
+    if (existsSync(`${barrierFile}.ready`)) break;
+    await delay(20);
+  }
+  assert.equal(
+    existsSync(`${barrierFile}.ready`),
+    true,
+    "fixture did not reach barrier",
+  );
+
+  assert.ok(
+    statSync(convDir).mtimeMs > Date.now() - 60_000,
+    "mtime must be refreshed before child exits",
+  );
+
+  writeFileSync(`${barrierFile}.release`, "");
+  const res = await inFlight;
+  assert.equal(res.ok, true);
 });

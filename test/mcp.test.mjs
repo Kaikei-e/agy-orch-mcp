@@ -15,7 +15,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
@@ -24,6 +24,11 @@ const root = realpathSync(
 );
 const server = path.join(root, "dist", "index.js");
 const fixture = path.join(root, "test", "fixtures", "agy.mjs");
+const defaultTestStateRoot = mkdtempSync(
+  path.join(os.tmpdir(), "agy-mcp-state-"),
+);
+const defaultTestEnvRoot = path.join(defaultTestStateRoot, "env");
+after(() => rmSync(defaultTestStateRoot, { recursive: true, force: true }));
 
 function clientPair(extraEnv = {}, options = {}) {
   const env = {
@@ -32,6 +37,7 @@ function clientPair(extraEnv = {}, options = {}) {
     AGY_MCP_DEFAULT_WORKSPACE: root,
     AGY_MCP_ALLOWED_ROOT: root,
     AGY_MCP_MAX_CONCURRENT: "4",
+    AGY_MCP_ENV_ROOT: defaultTestEnvRoot,
   };
   delete env.AGY_MCP_DEFAULT_MODEL;
   Object.assign(env, extraEnv);
@@ -939,9 +945,10 @@ test("2026-07-28 client with tasks extension receives a task handle and tasks/ge
       : {},
   });
 
-  const tempEnvRoot = mkdtempSync(
+  const tempStateRoot = mkdtempSync(
     path.join(os.tmpdir(), "agy-orch-env-prune-"),
   );
+  const tempEnvRoot = path.join(tempStateRoot, "env");
   const staleDir = path.join(tempEnvRoot, "stale-conv");
   const freshDir = path.join(tempEnvRoot, "fresh-conv");
   mkdirSync(staleDir, { recursive: true });
@@ -1000,7 +1007,7 @@ test("2026-07-28 client with tasks extension receives a task handle and tasks/ge
       child.kill("SIGTERM");
       await new Promise((resolve) => child.once("exit", resolve));
     }
-    rmSync(tempEnvRoot, { recursive: true, force: true });
+    rmSync(tempStateRoot, { recursive: true, force: true });
   });
 
   // 1. Discover 2026-07-28 and verify tasks extension is advertised
@@ -1108,6 +1115,7 @@ test("AGY_MCP_TASKS=off logs tasks_disabled to stderr and executes inline", asyn
       AGY_MCP_DEFAULT_WORKSPACE: root,
       AGY_MCP_ALLOWED_ROOT: root,
       AGY_MCP_TASKS: "off",
+      AGY_MCP_ENV_ROOT: defaultTestEnvRoot,
       AGY_MCP_ENV_ISOLATION: "off",
       AGY_MCP_GUARD: "off",
     },
@@ -1187,4 +1195,108 @@ test("AGY_MCP_TASKS=off logs tasks_disabled to stderr and executes inline", asyn
   });
   assert.notEqual(inlineCall.result.resultType, "task");
   assert.equal(valueOf(inlineCall.result).ok, true);
+});
+
+test("createServer honors AGY_MCP_ENV_TTL_HOURS, runs hourly env-prune callback, and clears interval on close", async (t) => {
+  const { InMemoryTransport } = await import("@modelcontextprotocol/server");
+  const { loadConfig } = await import("../dist/config.js");
+  const { ProcessRunner } = await import("../dist/process.js");
+  const { createServer } = await import("../dist/server.js");
+
+  const tempStateRoot = mkdtempSync(
+    path.join(os.tmpdir(), "agy-orch-server-interval-"),
+  );
+  const tempEnvRoot = path.join(tempStateRoot, "env");
+  t.after(() => rmSync(tempStateRoot, { recursive: true, force: true }));
+
+  const startupStale = path.join(tempEnvRoot, "startup-stale-2h");
+  const startupFresh = path.join(tempEnvRoot, "startup-fresh-30m");
+  mkdirSync(startupStale, { recursive: true });
+  mkdirSync(startupFresh, { recursive: true });
+  const twoHoursAgo = new Date(Date.now() - 2 * 3600_000);
+  const thirtyMinsAgo = new Date(Date.now() - 30 * 60_000);
+  utimesSync(startupStale, twoHoursAgo, twoHoursAgo);
+  utimesSync(startupFresh, thirtyMinsAgo, thirtyMinsAgo);
+
+  const registered = [];
+  const cleared = [];
+  const origSetInterval = globalThis.setInterval;
+  const origClearInterval = globalThis.clearInterval;
+
+  t.mock.method(globalThis, "setInterval", (fn, ms, ...args) => {
+    let unrefCalled = false;
+    const handle = origSetInterval(fn, ms, ...args);
+    const origUnref = handle.unref.bind(handle);
+    handle.unref = () => {
+      unrefCalled = true;
+      return origUnref();
+    };
+    registered.push({ fn, ms, handle, isUnrefed: () => unrefCalled });
+    return handle;
+  });
+  t.mock.method(globalThis, "clearInterval", (handle) => {
+    cleared.push(handle);
+    return origClearInterval(handle);
+  });
+
+  const cfg = loadConfig({
+    AGY_MCP_BIN: fixture,
+    AGY_MCP_DEFAULT_WORKSPACE: root,
+    AGY_MCP_ENV_ROOT: tempEnvRoot,
+    AGY_MCP_ENV_TTL_HOURS: "1",
+    AGY_MCP_GUARD: "off",
+  });
+  assert.equal(cfg.cacheRoot, path.join(tempStateRoot, "cache"));
+
+  const runner = new ProcessRunner(1);
+  const mcpServer = createServer(cfg, runner);
+  const [clientTransport, serverTransport] =
+    InMemoryTransport.createLinkedPair();
+  const client = new Client(
+    { name: "agy-orch-interval-test", version: "1.0.0" },
+    {},
+  );
+
+  try {
+    await Promise.all([
+      mcpServer.connect(serverTransport),
+      client.connect(clientTransport),
+    ]);
+
+    // Startup sweep with AGY_MCP_ENV_TTL_HOURS=1 removes 2h-old dir (would survive 24h)
+    await waitFor(() => !existsSync(startupStale), 2_000);
+    assert.equal(existsSync(startupFresh), true);
+
+    const hourly = registered.find((entry) => entry.ms === 3_600_000);
+    assert.ok(hourly, "createServer must register an hourly setInterval");
+    assert.equal(
+      hourly.isUnrefed(),
+      true,
+      "hourly env-prune interval must be unrefed",
+    );
+
+    // Invoke registered hourly callback against new stale + fresh dirs
+    const hourlyStale = path.join(tempEnvRoot, "hourly-stale-2h");
+    const hourlyFresh = path.join(tempEnvRoot, "hourly-fresh-30m");
+    mkdirSync(hourlyStale, { recursive: true });
+    mkdirSync(hourlyFresh, { recursive: true });
+    utimesSync(hourlyStale, twoHoursAgo, twoHoursAgo);
+    utimesSync(hourlyFresh, thirtyMinsAgo, thirtyMinsAgo);
+
+    hourly.fn();
+    await waitFor(() => !existsSync(hourlyStale), 2_000);
+    assert.equal(existsSync(hourlyFresh), true);
+
+    await client.close();
+    await mcpServer.close();
+    assert.equal(
+      cleared.includes(hourly.handle),
+      true,
+      "closing connected server must clear the hourly interval",
+    );
+  } finally {
+    await client.close().catch(() => {});
+    await mcpServer.close().catch(() => {});
+    await runner.close();
+  }
 });

@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -121,9 +123,15 @@ test("Antigravity Worker - Prompt Builder", () => {
 });
 
 test("Antigravity Worker - Execution with Fixture CLI", async (t) => {
+  const tempStateRoot = mkdtempSync(
+    path.join(os.tmpdir(), "agy-workers-state-"),
+  );
+  const tempEnvRoot = path.join(tempStateRoot, "env");
+  t.after(() => rmSync(tempStateRoot, { recursive: true, force: true }));
   const config = loadConfig({
     AGY_MCP_BIN: fixtureAgy,
     AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+    AGY_MCP_ENV_ROOT: tempEnvRoot,
   });
   const runner = new ProcessRunner(2);
   t.after(() => runner.close());

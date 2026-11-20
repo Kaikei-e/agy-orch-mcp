@@ -61,6 +61,8 @@ test("CLI --help includes guard flags and new environment variables", (t) => {
   assert.match(res.stdout, /AGY_MCP_GUARD/);
   assert.match(res.stdout, /AGY_MCP_ENV_ISOLATION/);
   assert.match(res.stdout, /AGY_MCP_ENV_ROOT/);
+  assert.match(res.stdout, /AGY_MCP_CACHE_ROOT/);
+  assert.match(res.stdout, /AGY_MCP_ENV_TTL_HOURS/);
   assert.match(res.stdout, /AGY_MCP_TASKS/);
 });
 

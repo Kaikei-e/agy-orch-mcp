@@ -20,11 +20,14 @@ await fs.chmod(batchFakeAgy, 0o755);
 
 async function createTempRepo(t) {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "agy-batch-resume-"));
-  const envDir = await fs.mkdtemp(path.join(os.tmpdir(), "agy-batch-env-"));
+  const envStateRoot = await fs.mkdtemp(
+    path.join(os.tmpdir(), "agy-batch-state-"),
+  );
+  const envDir = path.join(envStateRoot, "env");
   t.after(async () => {
     try {
       await fs.rm(tmpDir, { recursive: true, force: true });
-      await fs.rm(envDir, { recursive: true, force: true });
+      await fs.rm(envStateRoot, { recursive: true, force: true });
     } catch {}
   });
 

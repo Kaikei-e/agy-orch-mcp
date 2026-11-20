@@ -22,8 +22,9 @@ test("isolatedEnv off mode returns empty object and creates no directories", (t)
   const temp = mkdtempSync(path.join(os.tmpdir(), "agy-iso-off-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   const runRoot = path.join(temp, "run");
+  const cacheRoot = path.join(temp, "cache");
 
-  const env = isolatedEnv("off", runRoot);
+  const env = isolatedEnv("off", runRoot, cacheRoot);
   assert.deepEqual(env, {});
   assert.equal(existsSync(runRoot), false);
 });
@@ -32,8 +33,9 @@ test("isolatedEnv install mode sets install vars, prepends PATH in order, and cr
   const temp = mkdtempSync(path.join(os.tmpdir(), "agy-iso-install-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   const runRoot = path.join(temp, "run");
+  const cacheRoot = path.join(temp, "cache");
 
-  const env = isolatedEnv("install", runRoot);
+  const env = isolatedEnv("install", runRoot, cacheRoot);
 
   assert.equal(env.GOBIN, path.join(runRoot, "go", "bin"));
   assert.equal(env.npm_config_prefix, path.join(runRoot, "npm"));
@@ -86,8 +88,9 @@ test("isolatedEnv full mode includes install vars plus all cache directories", (
   const temp = mkdtempSync(path.join(os.tmpdir(), "agy-iso-full-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   const runRoot = path.join(temp, "run");
+  const cacheRoot = path.join(temp, "cache");
 
-  const env = isolatedEnv("full", runRoot);
+  const env = isolatedEnv("full", runRoot, cacheRoot);
 
   assert.equal(env.GOBIN, path.join(runRoot, "go", "bin"));
   assert.equal(env.npm_config_prefix, path.join(runRoot, "npm"));
@@ -99,14 +102,14 @@ test("isolatedEnv full mode includes install vars plus all cache directories", (
   assert.equal(env.WATCHPACK_POLLING, "true");
 
   assert.equal(env.GOPATH, path.join(runRoot, "go"));
-  assert.equal(env.GOMODCACHE, path.join(runRoot, "go", "pkg", "mod"));
-  assert.equal(env.GOCACHE, path.join(runRoot, "go", "cache"));
-  assert.equal(env.npm_config_cache, path.join(runRoot, "npm-cache"));
-  assert.equal(env.npm_config_store_dir, path.join(runRoot, "pnpm-store"));
-  assert.equal(env.BUN_INSTALL_CACHE_DIR, path.join(runRoot, "bun-cache"));
   assert.equal(env.CARGO_HOME, path.join(runRoot, "cargo-home"));
-  assert.equal(env.PIP_CACHE_DIR, path.join(runRoot, "pip-cache"));
-  assert.equal(env.UV_CACHE_DIR, path.join(runRoot, "uv-cache"));
+  assert.equal(env.GOMODCACHE, path.join(cacheRoot, "go-mod"));
+  assert.equal(env.GOCACHE, path.join(cacheRoot, "go-build"));
+  assert.equal(env.npm_config_cache, path.join(cacheRoot, "npm"));
+  assert.equal(env.npm_config_store_dir, path.join(cacheRoot, "pnpm-store"));
+  assert.equal(env.BUN_INSTALL_CACHE_DIR, path.join(cacheRoot, "bun"));
+  assert.equal(env.PIP_CACHE_DIR, path.join(cacheRoot, "pip"));
+  assert.equal(env.UV_CACHE_DIR, path.join(cacheRoot, "uv"));
 
   assert.equal(env.PIP_USER, undefined);
   assert.equal(env.HOME, undefined);
@@ -133,8 +136,9 @@ test("removeIsolatedEnv removes read-only chmod 0555 directories and ignores mis
   const temp = mkdtempSync(path.join(os.tmpdir(), "agy-iso-rm-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   const runRoot = path.join(temp, "run");
+  const cacheRoot = path.join(temp, "cache");
 
-  isolatedEnv("full", runRoot);
+  isolatedEnv("full", runRoot, cacheRoot);
   const modDir = path.join(
     runRoot,
     "go",
@@ -160,11 +164,12 @@ test("pruneEnvRoots removes subdirectories older than maxAgeMs including read-on
   const temp = mkdtempSync(path.join(os.tmpdir(), "agy-iso-prune-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   const envRoot = path.join(temp, "env");
+  const cacheRoot = path.join(temp, "cache");
   const oldRoot = path.join(envRoot, "old-conv");
   const freshRoot = path.join(envRoot, "fresh-conv");
 
-  isolatedEnv("full", oldRoot);
-  isolatedEnv("full", freshRoot);
+  isolatedEnv("full", oldRoot, cacheRoot);
+  isolatedEnv("full", freshRoot, cacheRoot);
   const roDir = path.join(oldRoot, "go", "pkg", "mod", "ro");
   mkdirSync(roDir, { recursive: true });
   chmodSync(roDir, 0o555);
@@ -172,9 +177,131 @@ test("pruneEnvRoots removes subdirectories older than maxAgeMs including read-on
   const past = new Date(Date.now() - 48 * 3600_000);
   utimesSync(oldRoot, past, past);
 
-  await pruneEnvRoots(envRoot, 24 * 3600_000);
+  await pruneEnvRoots(envRoot, { maxAgeMs: 24 * 3600_000 });
   assert.equal(existsSync(oldRoot), false);
   assert.equal(existsSync(freshRoot), true);
 
   await pruneEnvRoots(path.join(temp, "missing-env-root"));
+});
+
+test("isolatedEnv full mode shares cacheRoot across runRoots while keeping install targets, GOPATH, and CARGO_HOME per-conversation", (t) => {
+  const temp = mkdtempSync(path.join(os.tmpdir(), "agy-iso-shared-cache-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const runRoot1 = path.join(temp, "env", "conv-1");
+  const runRoot2 = path.join(temp, "env", "conv-2");
+  const cacheRoot = path.join(temp, "cache");
+
+  const env1 = isolatedEnv("full", runRoot1, cacheRoot);
+  const env2 = isolatedEnv("full", runRoot2, cacheRoot);
+
+  const expectedShared = {
+    GOCACHE: path.join(cacheRoot, "go-build"),
+    GOMODCACHE: path.join(cacheRoot, "go-mod"),
+    npm_config_cache: path.join(cacheRoot, "npm"),
+    npm_config_store_dir: path.join(cacheRoot, "pnpm-store"),
+    BUN_INSTALL_CACHE_DIR: path.join(cacheRoot, "bun"),
+    PIP_CACHE_DIR: path.join(cacheRoot, "pip"),
+    UV_CACHE_DIR: path.join(cacheRoot, "uv"),
+  };
+  for (const [key, dir] of Object.entries(expectedShared)) {
+    assert.equal(env1[key], dir, `${key} in env1`);
+    assert.equal(env2[key], dir, `${key} in env2`);
+    assert.equal(
+      statSync(dir).isDirectory(),
+      true,
+      `missing shared dir: ${dir}`,
+    );
+  }
+
+  for (const key of [
+    "GOPATH",
+    "GOBIN",
+    "npm_config_prefix",
+    "BUN_INSTALL",
+    "PNPM_HOME",
+    "CARGO_INSTALL_ROOT",
+    "PYTHONUSERBASE",
+    "CARGO_HOME",
+  ]) {
+    assert.notEqual(
+      env1[key],
+      env2[key],
+      `${key} must remain per-conversation`,
+    );
+    assert.equal(
+      env1[key].startsWith(runRoot1),
+      true,
+      `${key} in env1 must live under runRoot1`,
+    );
+    assert.equal(
+      env2[key].startsWith(runRoot2),
+      true,
+      `${key} in env2 must live under runRoot2`,
+    );
+  }
+});
+
+test("pruneEnvRoots applies separate TTLs for conversations and pending dirs, sweeps .trash-*, and preserves .other", async (t) => {
+  const temp = mkdtempSync(path.join(os.tmpdir(), "agy-iso-gc-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const envRoot = path.join(temp, "env");
+  const cacheRoot = path.join(temp, "cache");
+
+  const staleConv = path.join(envRoot, "stale-conv");
+  const freshConv = path.join(envRoot, "fresh-conv");
+  const oldPending = path.join(envRoot, "pending-old");
+  const recentPending = path.join(envRoot, "pending-recent");
+  const trashLeftover = path.join(envRoot, ".trash-x");
+  const dotOther = path.join(envRoot, ".other");
+
+  isolatedEnv("install", staleConv, cacheRoot);
+  const roModDir = path.join(
+    staleConv,
+    "go",
+    "pkg",
+    "mod",
+    "example.com",
+    "pkg@v1.0.0",
+  );
+  mkdirSync(roModDir, { recursive: true });
+  const roFile = path.join(roModDir, "go.mod");
+  writeFileSync(roFile, "module example.com/pkg\n");
+  chmodSync(roFile, 0o444);
+  chmodSync(roModDir, 0o555);
+  chmodSync(path.dirname(roModDir), 0o555);
+
+  mkdirSync(freshConv, { recursive: true });
+  mkdirSync(oldPending, { recursive: true });
+  mkdirSync(recentPending, { recursive: true });
+  mkdirSync(path.join(trashLeftover, "sub"), { recursive: true });
+  mkdirSync(dotOther, { recursive: true });
+
+  const now = Date.now();
+  const h25Ago = new Date(now - 25 * 3600_000);
+  const h2Ago = new Date(now - 2 * 3600_000);
+  const m30Ago = new Date(now - 30 * 60_000);
+  const h1Ago = new Date(now - 3600_000);
+  const h48Ago = new Date(now - 48 * 3600_000);
+
+  utimesSync(staleConv, h25Ago, h25Ago);
+  utimesSync(oldPending, h2Ago, h2Ago);
+  utimesSync(recentPending, m30Ago, m30Ago);
+  utimesSync(freshConv, h1Ago, h1Ago);
+  utimesSync(dotOther, h48Ago, h48Ago);
+
+  await pruneEnvRoots(envRoot, {
+    maxAgeMs: 24 * 3600_000,
+    pendingMaxAgeMs: 3600_000,
+  });
+
+  assert.equal(
+    existsSync(staleConv),
+    false,
+    "stale conversation must be removed",
+  );
+  assert.equal(existsSync(oldPending), false, "2h pending dir must be removed");
+  assert.equal(existsSync(recentPending), true, "30m pending dir must be kept");
+  assert.equal(existsSync(freshConv), true, "fresh conversation must be kept");
+  assert.equal(existsSync(trashLeftover), false, ".trash-x must be removed");
+  assert.equal(existsSync(dotOther), true, ".other must be left alone");
 });

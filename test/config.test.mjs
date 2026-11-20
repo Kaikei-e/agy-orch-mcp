@@ -221,3 +221,117 @@ test("loadConfig parses guard, envIsolation, tasks, and envRoot with defaults an
     /AGY_MCP_ENV_ROOT/,
   );
 });
+
+test("loadConfig parses cacheRoot and envTtlHours with defaults and strict validation", () => {
+  const defaults = loadConfig({
+    AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+  });
+  assert.equal(
+    defaults.cacheRoot,
+    path.join(os.homedir(), ".local", "state", "agy-orch", "cache"),
+  );
+  assert.equal(defaults.envTtlHours, 24);
+
+  const xdg = loadConfig({
+    AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+    XDG_STATE_HOME: "/tmp/custom-xdg-state",
+  });
+  assert.equal(
+    xdg.cacheRoot,
+    path.join("/tmp/custom-xdg-state", "agy-orch", "cache"),
+  );
+
+  const derivedFromEnvRoot = loadConfig({
+    AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+    AGY_MCP_ENV_ROOT: "/tmp/isolated-test/env",
+  });
+  assert.equal(
+    derivedFromEnvRoot.cacheRoot,
+    path.resolve("/tmp/isolated-test/cache"),
+  );
+
+  const customCache = loadConfig({
+    AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+    AGY_MCP_ENV_ROOT: "/tmp/isolated-test/env",
+    AGY_MCP_CACHE_ROOT: "/tmp/explicit-cache-root",
+    AGY_MCP_ENV_TTL_HOURS: "1",
+  });
+  assert.equal(customCache.cacheRoot, path.resolve("/tmp/explicit-cache-root"));
+  assert.equal(customCache.envTtlHours, 1);
+
+  assert.equal(
+    loadConfig({
+      AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+      AGY_MCP_ENV_TTL_HOURS: "720",
+    }).envTtlHours,
+    720,
+  );
+
+  for (const blank of ["", "   ", "bad\0path"]) {
+    assert.throws(
+      () =>
+        loadConfig({
+          AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+          AGY_MCP_CACHE_ROOT: blank,
+        }),
+      /AGY_MCP_CACHE_ROOT/,
+    );
+  }
+
+  for (const badTtl of ["", "0", "-1", "1.5", "721", "NaN", " 24"]) {
+    assert.throws(
+      () =>
+        loadConfig({
+          AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+          AGY_MCP_ENV_TTL_HOURS: badTtl,
+        }),
+      /AGY_MCP_ENV_TTL_HOURS must be an integer between 1 and 720/,
+    );
+  }
+});
+
+test("loadConfig rejects AGY_MCP_CACHE_ROOT equal to or inside AGY_MCP_ENV_ROOT", () => {
+  assert.throws(
+    () =>
+      loadConfig({
+        AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+        AGY_MCP_ENV_ROOT: "/tmp/test-env",
+        AGY_MCP_CACHE_ROOT: "/tmp/test-env",
+      }),
+    /AGY_MCP_CACHE_ROOT/,
+  );
+
+  assert.throws(
+    () =>
+      loadConfig({
+        AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+        AGY_MCP_ENV_ROOT: "/tmp/test-env",
+        AGY_MCP_CACHE_ROOT: "/tmp/test-env/cache",
+      }),
+    /AGY_MCP_CACHE_ROOT/,
+  );
+
+  assert.throws(
+    () =>
+      loadConfig({
+        AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+        AGY_MCP_ENV_ROOT: "/tmp/test-env",
+        AGY_MCP_CACHE_ROOT: "/tmp/test-env/nested/cache",
+      }),
+    /AGY_MCP_CACHE_ROOT/,
+  );
+
+  const sibling = loadConfig({
+    AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+    AGY_MCP_ENV_ROOT: "/tmp/test-env",
+    AGY_MCP_CACHE_ROOT: "/tmp/test-env-cache",
+  });
+  assert.equal(sibling.cacheRoot, path.resolve("/tmp/test-env-cache"));
+
+  const dotDotSibling = loadConfig({
+    AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+    AGY_MCP_ENV_ROOT: "/tmp/test-env/sub",
+    AGY_MCP_CACHE_ROOT: "/tmp/test-env/..cache",
+  });
+  assert.equal(dotDotSibling.cacheRoot, path.resolve("/tmp/test-env/..cache"));
+});

@@ -88,6 +88,7 @@ function createTestClient(extraEnv = {}) {
     AGY_MCP_DEFAULT_WORKSPACE: root,
     AGY_MCP_ALLOWED_ROOT: root,
     AGY_MCP_MAX_CONCURRENT: "4",
+    AGY_MCP_ENV_ROOT: path.join(tmpDir, "env"),
     AGY_ORCH_STORAGE_DIR: path.join(tmpDir, "storage"),
   };
   delete env.AGY_MCP_ENABLE_BATCH;
