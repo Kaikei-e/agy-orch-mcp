@@ -126,6 +126,35 @@ export function buildResumePrompt(runResult: RunResult): string {
   return sections.join("\n\n");
 }
 
+export function buildDenialResumePrompt(runResult: RunResult): string {
+  const sections: string[] = [
+    "Your previous turn ended because the headless permission policy refused a tool call. Refused calls did not run; everything else you did is still in the worktree.",
+  ];
+
+  const refused = (runResult.deniedCommands ?? []).slice(0, 10);
+  if (refused.length > 0) {
+    sections.push(`Refused:\n${refused.map((c) => `- ${c}`).join("\n")}`);
+  }
+
+  const guidance = (runResult.error ?? "").slice(0, 1500);
+  if (guidance) sections.push(guidance);
+
+  sections.push(
+    "Do not retry a refused call in another form. Run one plain command per call: no pipes, `&&`, `;`, redirection, command substitution or trailing `&`, and only commands the policy above permits.",
+  );
+
+  const changes = (runResult.workspaceChanges ?? []).slice(0, 30);
+  if (changes.length > 0) {
+    sections.push(`Uncommitted changes:\n${changes.join("\n")}`);
+  }
+
+  sections.push(
+    "If the task is already complete and verified, reply with your final summary only. Otherwise finish the remaining work in the same worktree, then end with your final summary.",
+  );
+
+  return sections.join("\n\n");
+}
+
 /**
  * Builds explicit worker prompt with objective, scope boundaries, exclusive owns,
  * acceptance criteria, repair failure context, and directives forbidding recursive orchestration.
@@ -287,7 +316,15 @@ export class AntigravityWorker implements WorkerAdapter {
         const conversationId =
           runResult.conversationId ?? currentConversationId;
 
-        if (request.signal?.aborted || runResult.status === "CANCELED") {
+        const refused =
+          runResult.status !== "TIMEOUT" &&
+          ((runResult.deniedActions?.length ?? 0) > 0 ||
+            runResult.status === "PERMISSION_DENIED");
+
+        if (
+          request.signal?.aborted ||
+          (runResult.status === "CANCELED" && !refused)
+        ) {
           return {
             status: "cancelled",
             stdout: rawStdout,
@@ -301,11 +338,23 @@ export class AntigravityWorker implements WorkerAdapter {
           };
         }
 
+        // A refused call usually ends agy's turn after the edits are already in
+        // the worktree, and a failed task discards that worktree, so continue
+        // the conversation with the refusal instead.
         if (
-          (runResult.deniedActions && runResult.deniedActions.length > 0) ||
-          runResult.status === "PERMISSION_DENIED" ||
-          runResult.status === "POLICY_ERROR"
+          refused &&
+          runResult.conversationId &&
+          request.resume?.consume("POLICY_DENIED") === true
         ) {
+          currentConversationId = runResult.conversationId;
+          currentPrompt = buildDenialResumePrompt(runResult);
+          continue;
+        }
+
+        if (refused || runResult.status === "POLICY_ERROR") {
+          const baseMsg =
+            runResult.error ||
+            `Policy denied: agy reported ${runResult.deniedActions?.length ?? 1} denied action(s)`;
           return {
             status: "failed",
             stdout: rawStdout,
@@ -315,8 +364,9 @@ export class AntigravityWorker implements WorkerAdapter {
             conversationId,
             model: modelResolution.model,
             message:
-              runResult.error ||
-              `Policy denied: agy reported ${runResult.deniedActions?.length ?? 1} denied action(s)`,
+              turns > 1
+                ? `${baseMsg}; still refused after ${turns} turns`
+                : baseMsg,
             usage: aggregatedUsage,
             turns,
           };

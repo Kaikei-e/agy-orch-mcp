@@ -13,6 +13,7 @@ import {
   createAntigravityWorker,
   buildWorkerPrompt,
   buildResumePrompt,
+  buildDenialResumePrompt,
 } from "../dist/workers/antigravity-worker.js";
 import {
   classifyFailure,
@@ -176,6 +177,43 @@ test("Antigravity Worker - Execution with Fixture CLI", async (t) => {
       // Preserves raw partial stdout with denied_actions metadata and trailing newline
       assert.ok(res.stdout.includes('"denied_actions"'));
       assert.ok(res.stdout.endsWith("\n"));
+    },
+  );
+
+  await t.test(
+    "Continues the conversation after a refused call instead of failing",
+    async () => {
+      const reasons = [];
+      const req = createMockExecutionRequest({
+        task: createMockTask({ objective: "denied" }),
+        resume: {
+          consume: (reason) => {
+            reasons.push(reason);
+            return true;
+          },
+        },
+      });
+      const res = await worker.execute(req);
+
+      assert.equal(res.status, "succeeded");
+      assert.equal(res.turns, 2);
+      assert.deepEqual(reasons, ["POLICY_DENIED"]);
+      assert.ok(res.stdout.includes("headless permission policy refused"));
+    },
+  );
+
+  await t.test(
+    "Fails as POLICY_DENIED when no resume budget is left",
+    async () => {
+      const req = createMockExecutionRequest({
+        task: createMockTask({ objective: "denied" }),
+        resume: { consume: () => false },
+      });
+      const res = await worker.execute(req);
+
+      assert.equal(res.status, "failed");
+      assert.equal(res.failureClass, "POLICY_DENIED");
+      assert.equal(res.turns, 1);
     },
   );
 
@@ -957,4 +995,30 @@ test("Antigravity Worker - buildResumePrompt formatting and truncation bounds", 
       "Finish the remaining work in small verified steps, then end with your final summary.",
     ),
   );
+});
+
+test("Antigravity Worker - buildDenialResumePrompt names the refusal and the way on", () => {
+  const prompt = buildDenialResumePrompt({
+    ok: false,
+    status: "PERMISSION_DENIED",
+    response: "partial",
+    error:
+      "agy reported denied actions. Why: not covered by permissions.allow.",
+    deniedCommands: ["git ls-tree -r HEAD | tr '\\0' '\\n'"],
+    workspaceChanges: [" M internal/vcs/vcs.go"],
+  });
+
+  assert.ok(prompt.startsWith("Your previous turn ended because"));
+  assert.ok(prompt.includes("Refused:\n- git ls-tree -r HEAD"));
+  assert.ok(prompt.includes("Why: not covered by permissions.allow."));
+  assert.ok(prompt.includes("Uncommitted changes:\n M internal/vcs/vcs.go"));
+  assert.ok(prompt.endsWith("then end with your final summary."));
+
+  const bare = buildDenialResumePrompt({
+    ok: false,
+    status: "PERMISSION_DENIED",
+    response: "",
+  });
+  assert.ok(!bare.includes("Refused:"));
+  assert.ok(!bare.includes("Uncommitted changes:"));
 });
