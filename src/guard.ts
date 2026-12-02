@@ -809,6 +809,12 @@ export function evaluateCommand(commandLine: string): GuardVerdict {
 
 export const GUARD_ENV = "AGY_ORCH_MCP_GUARD";
 export const SUBAGENT_MODEL_ENV = "AGY_ORCH_MCP_SUBAGENT_MODEL";
+/**
+ * Set to "acp" on ACP workers: the bridge answers `session/request_permission`
+ * against `permissions.allow`, so the hook leaves grant-dependent commands to it
+ * (agy acp does not treat allow rules as a prior grant).
+ */
+export const PERMISSION_BROKER_ENV = "AGY_ORCH_MCP_PERMISSION_BROKER";
 export const GUARD_HOOK_NAME = "agy-orch-mcp-guard";
 export type GuardStatus = "installed" | "missing" | "outdated";
 export type SubagentTier = "flash_lite" | "flash" | "pro";

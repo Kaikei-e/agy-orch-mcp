@@ -9,6 +9,7 @@ import type { ArtifactStore } from "../artifacts/store.js";
 import {
   FIXED_DENY_RULES,
   GUARD_ENV,
+  PERMISSION_BROKER_ENV,
   SUBAGENT_MODEL_ENV,
   defaultHooksPath,
   evaluateCommand,
@@ -21,7 +22,12 @@ import {
   sandboxSafeRoots,
   type IsolationMode,
 } from "../isolation.js";
-import { loadPermissionRules, preflightWarnings } from "../preflight.js";
+import {
+  commandAllowedByRules,
+  loadPermissionRules,
+  preflightWarnings,
+  type PermissionRules,
+} from "../preflight.js";
 import type { RunResult } from "../run-result.js";
 import { readDeniedCommands, readLastPlannerText } from "../transcript.js";
 import {
@@ -90,6 +96,8 @@ export interface AcpConfig {
   acpEnv?: Record<string, string>;
   /** Optional hooks.json path override (useful in tests). */
   hooksPath?: string;
+  /** Optional agy settings.json path override for permission rules (useful in tests). */
+  permissionSettingsPath?: string;
   /** Optional temp base directory override for sandbox-safe ACP env/logs. */
   tempBaseDir?: string;
 }
@@ -223,7 +231,9 @@ function resolveWorkerEnv(
 } {
   const baseEnv: Record<string, string> = {
     ...(config.acpEnv ?? {}),
-    ...(autonomy !== "full" && config.guard ? { [GUARD_ENV]: "1" } : {}),
+    ...(autonomy !== "full" && config.guard
+      ? { [GUARD_ENV]: "1", [PERMISSION_BROKER_ENV]: "acp" }
+      : {}),
     ...(config.subagentModel
       ? { [SUBAGENT_MODEL_ENV]: config.subagentModel }
       : {}),
@@ -310,18 +320,38 @@ function extractPermissionCommand(
   return undefined;
 }
 
+function isAllowListedCommand(
+  params: AcpRequestPermissionParams,
+  commandText: string | undefined,
+  rules: PermissionRules,
+): boolean {
+  const toolCall = params.toolCall;
+  const isExec =
+    toolCall?.kind === "execute" ||
+    toolCall?.name === "run_command" ||
+    toolCall?.name === "RunCommand";
+  if (!isExec || commandText === undefined) return false;
+  if (evaluateCommand(commandText).decision === "deny") return false;
+  return commandAllowedByRules(commandText, rules, FIXED_DENY_RULES);
+}
+
 function decidePermission(
   params: AcpRequestPermissionParams,
   autonomy: AcpAutonomy,
   mode: AcpRunMode,
   ledger: AcpLedger,
+  rules: PermissionRules,
 ): AcpRequestPermissionResult {
   const options = params.options ?? [];
   const commandText = extractPermissionCommand(params);
   const isRemoteMutation =
     commandText !== undefined && evaluateCommand(commandText).rule === "remote";
-  const shouldReject =
-    autonomy !== "full" || mode === "plan" || isRemoteMutation;
+  // agy asks for `unsandboxed(<cmd>)` even when `command(<cmd>)` is allow-listed,
+  // so `safe` approves exactly the commands the user's permissions.allow covers.
+  const autonomyPermits =
+    autonomy === "full" ||
+    (autonomy === "safe" && isAllowListedCommand(params, commandText, rules));
+  const shouldReject = !autonomyPermits || mode === "plan" || isRemoteMutation;
 
   if (shouldReject) {
     const rejectOnce = options.find((opt) => opt.kind === "reject_once");
@@ -376,11 +406,12 @@ export async function runAgyViaAcp(
   const turnLimitSec = effectiveTurnSeconds(options.timeoutSec);
   const cancelGraceMs = options.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS;
 
+  const permissionRules = loadPermissionRules(config.permissionSettingsPath);
   let warnings: string[] = [];
   if (autonomy !== "full") {
     warnings = preflightWarnings(
       options.prompt,
-      loadPermissionRules(),
+      permissionRules,
       FIXED_DENY_RULES,
     );
     if (config.guard) {
@@ -584,7 +615,7 @@ export async function runAgyViaAcp(
               }
             },
             onPermissionRequest: (params) =>
-              decidePermission(params, autonomy, mode, ledger),
+              decidePermission(params, autonomy, mode, ledger, permissionRules),
           });
 
           let turnTimer: NodeJS.Timeout | undefined;

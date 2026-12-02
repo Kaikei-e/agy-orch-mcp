@@ -61,6 +61,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- ACP `safe` turns no longer reject allow-listed commands. `agy acp` does not treat `command(<cmd>)` rules in `permissions.allow` as a prior grant, so the guard hook's `deny_unless_prior_grant` denied every build/test command (`go build`, `go test`, `uv sync`, `cargo build`, `cd <dir> && ...`) without asking, and the bridge rejected any `session/request_permission` under `safe`. ACP workers now get `AGY_ORCH_MCP_PERMISSION_BROKER=acp`, under which the guard hook abstains on `deny_unless_prior_grant` verdicts (hard `deny` verdicts for remote mutations and shell constructs still apply), and the bridge approves a `safe` request only when each `&&`/`||`/`;`/`|` segment matches `permissions.allow` and no deny rule (including the fixed `git push`/`gh` deny rules). `sandbox`, `mode: "plan"`, non-command requests, and remote-mutating commands are still rejected; the `cli` transport is unchanged.
+
 - `resolveSubagentTier` now maps `hydrogen` (alongside `argon` and `flash`) to the `"flash"` subagent tier (`flash_lite` -> `"flash_lite"`, others -> `"pro"`).
 - `AntigravityWorker` in `antigravity_batch` now passes `queueTimeoutMs` (bounded to the 15-minute turn cap) so batch workers wait in the FIFO slot queue instead of failing immediately with `BUSY`, and `classifyFailure` classifies `BUSY` / slot-busy errors as `TRANSIENT_INFRA` (retryable at the same tier without escalating).
 - `Scheduler` now uses configured `this.routing` (`fastModel` / `reasoningModel`) for both initial tasks and escalated repair tasks instead of falling back to `DEFAULT_ROUTING` or omitting the resolved repair model.
