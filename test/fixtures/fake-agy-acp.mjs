@@ -222,6 +222,7 @@ async function handlePrompt(id, params) {
   if (text === "inspect") {
     const payload = {
       pid: process.pid,
+      processCwd: process.cwd(),
       argv: args,
       isSandbox,
       isFull,

@@ -16,6 +16,7 @@ import {
   type GuardStatus,
 } from "./guard.js";
 import { HANDOFF_JSON_SCHEMA, parseHandoff } from "./handoff-schema.js";
+import { auditWorkspaceHarness } from "./harness-audit.js";
 import {
   isolatedEnv,
   removeIsolatedEnv,
@@ -322,6 +323,9 @@ export async function runAgy(
         );
       }
     }
+  }
+  if (!options.conversationId) {
+    warnings.push(...auditWorkspaceHarness(options.workspace));
   }
 
   let effectiveEnvRoot = config.envRoot;

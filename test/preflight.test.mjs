@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { auditWorkspaceHarness } from "../dist/harness-audit.js";
 import { loadPermissionRules, preflightWarnings } from "../dist/preflight.js";
 
 function withFakePath(t, execNames, nonExecNames = []) {
@@ -146,4 +153,57 @@ test("preflightWarnings deduplicates in prompt order and caps at 10 warnings", (
     warnings[9],
     "`cmd 10` is not in permissions.allow; agy will deny it in headless mode.",
   );
+});
+
+test("auditWorkspaceHarness flags rules and hooks that agy silently skips", (t) => {
+  const repo = mkdtempSync(path.join(os.tmpdir(), "agy-harness-audit-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  mkdirSync(path.join(repo, ".git"));
+  const rules = path.join(repo, ".agents", "rules");
+  mkdirSync(rules, { recursive: true });
+  mkdirSync(path.join(repo, "service"));
+  writeFileSync(path.join(rules, "plain.md"), "# Rule\n\n- no frontmatter\n");
+  writeFileSync(
+    path.join(rules, "camel.md"),
+    "---\ntrigger: alwaysOn\n---\n# Rule\n",
+  );
+  writeFileSync(
+    path.join(rules, "decide.md"),
+    "---\ntrigger: model_decision\n---\n# Rule\n",
+  );
+  writeFileSync(
+    path.join(rules, "glob.md"),
+    "---\ntrigger: glob\nglobs: src/**/*.ts\n---\n# Rule\n",
+  );
+  writeFileSync(
+    path.join(rules, "always.md"),
+    '---\ntrigger: "always_on"\n---\n# Rule\n',
+  );
+  writeFileSync(path.join(repo, ".agents", "hooks.json"), "{ broken");
+
+  const warnings = auditWorkspaceHarness(path.join(repo, "service"));
+  assert.equal(warnings.length, 4);
+  assert.match(
+    warnings[0],
+    /`\.\.\/\.agents\/rules\/camel\.md` has trigger `alwaysOn`/,
+  );
+  assert.match(
+    warnings[1],
+    /decide\.md` uses trigger `model_decision` without a `description`/,
+  );
+  assert.match(warnings[2], /plain\.md` has no frontmatter, so agy ignores it/);
+  assert.match(warnings[3], /hooks\.json` is not valid JSON/);
+
+  writeFileSync(path.join(repo, ".agents", "hooks.json"), "[]");
+  assert.match(
+    auditWorkspaceHarness(repo).at(-1),
+    /must be a JSON object of named hook groups/,
+  );
+});
+
+test("auditWorkspaceHarness stays quiet for a workspace without a harness", (t) => {
+  const repo = mkdtempSync(path.join(os.tmpdir(), "agy-harness-audit-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  mkdirSync(path.join(repo, ".git"));
+  assert.deepEqual(auditWorkspaceHarness(repo), []);
 });
