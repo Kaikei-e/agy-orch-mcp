@@ -103,6 +103,17 @@
 }
 ```
 
+Web 調査ではワーカーに `search_web` だけを使わせます。ヘッドレスの `agy` にはページ本文を読むツールがないため、`curl`・`wget` などのシェルコマンドでのページ取得はパケットで禁止してください。`search_web` の `domain` 引数に一次情報のドメイン（公式ドキュメント、プロジェクトのリポジトリ、標準化団体やベンダーのサイト）を指定させ、そのドメインが出典として示された事実だけを確定扱いにし、事実ごとにクエリ・ドメイン・出典を報告させます：
+
+```json
+{
+  "prompt": "【ゴール】Node.js の Active LTS / Maintenance LTS のメジャーバージョンと EOL 日を調べる。\n【方法】search_web のみを使い、domain に一次情報のドメイン（nodejs.org、github.com）を指定すること。そのドメインが出典の事実だけを確定とし、他サイトが出典の事実は同じ方法で裏付けること。curl・wget などのシェルコマンドでページを取得しないこと。\n【ハンドオフ】事実ごとのクエリ・ドメイン・出典と、裏付けの取れなかった事実。",
+  "workspace": "/absolute/path/to/workspace",
+  "mode": "plan",
+  "autonomy": "safe"
+}
+```
+
 ## バッチオーケストレーション (`antigravity_batch` & `antigravity_fetch`)
 
 `AGY_MCP_ENABLE_BATCH=true` および `AGY_MCP_ENABLE_FETCH=true`（または `AGY_MCP_TOOL_SURFACE=batch`）を有効化すると、マルチタスク DAG バッチ実行が利用できます：

@@ -168,6 +168,15 @@ test("plan mode runs allow-listed read-only commands and names the reason when i
   assert.equal(redirected.deniedActions?.[0]?.reason, "plan-mode");
 });
 
+test("plan mode refuses allow-listed curl and points web reads to search_web", async (t) => {
+  const { run } = setup(t, ["command(curl)"]);
+
+  const fetched = await run("curl -fsSL https://example.com");
+  assert.equal(fetched.status, "PERMISSION_DENIED");
+  assert.equal(fetched.deniedActions?.[0]?.reason, "plan-mode");
+  assert.match(fetched.error ?? "", /search_web, its domain argument set/);
+});
+
 test("full autonomy in plan mode still refuses commands that write", async (t) => {
   const { run } = setup(t, [], { allowFullAutonomy: true });
 

@@ -103,6 +103,17 @@ When delegating tasks to `antigravity_run`, provide a concise task packet scoped
 }
 ```
 
+For web research, keep the worker on `search_web`. Headless `agy` has no page-reading tool, and the packet should rule out fetching pages with `curl`, `wget` or other shell commands. Ask the worker to set `search_web`'s `domain` argument to the primary source (official docs, the project's repository, the standard or vendor site), to count a fact only when the result cites that domain, and to report each fact with its query, domain and citation:
+
+```json
+{
+  "prompt": "GOAL: Find which Node.js majors are in Active LTS and Maintenance LTS, with end-of-life dates.\nMETHOD: Use only search_web, with domain set to the primary source (nodejs.org, github.com). Count a fact only when the result cites that domain; confirm anything cited to other sites the same way. Do not fetch pages with curl, wget or other shell commands.\nHANDOFF: Each fact with its query, domain and citation, plus facts left unconfirmed.",
+  "workspace": "/absolute/path/to/workspace",
+  "mode": "plan",
+  "autonomy": "safe"
+}
+```
+
 ## Batch Orchestration (`antigravity_batch` & `antigravity_fetch`)
 
 When opted in via `AGY_MCP_ENABLE_BATCH=true` and `AGY_MCP_ENABLE_FETCH=true` (or `AGY_MCP_TOOL_SURFACE=batch`), the server provides advanced multi-task DAG batch orchestration:

@@ -214,7 +214,7 @@ function readWorkspaceChanges(
 
 const DENIAL_REMEDIES: Record<PermissionDenialReason, string> = {
   "plan-mode":
-    "mode=plan approves only read-only inspection commands (git log/show/diff/status, rg, grep, ls, cat, head, tail, wc, find without -exec/-delete, sed without -i, go test/vet/list, cargo check/test); continue with mode accept-edits or auto to build, write files or run anything else.",
+    "mode=plan approves only read-only inspection commands (git log/show/diff/status, rg, grep, ls, cat, head, tail, wc, find without -exec/-delete, sed without -i, go test/vet/list, cargo check/test). Read web pages with search_web, its domain argument set to the primary source, instead of curl or wget; continue with mode accept-edits or auto to build, write files or run anything else.",
   "not-allow-listed":
     'the command is not covered by permissions.allow in ~/.gemini/antigravity-cli/settings.json: name a permitted alternative when continuing, or add its prefix (e.g. "command(bun)") before retrying.',
   "shell-construct":

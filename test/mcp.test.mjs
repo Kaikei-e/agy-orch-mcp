@@ -799,6 +799,8 @@ test("timeout_seconds max 900 validation, default 900 --print-timeout, and polic
   assert.match(instructions, /verified_outputs/);
   assert.match(instructions, /workspace_changes/);
   assert.match(instructions, /queue_timeout_seconds/);
+  assert.match(instructions, /use only search_web: set its domain argument/);
+  assert.match(instructions, /must not fetch pages with curl/);
 
   const tools = (await pair.client.listTools()).tools;
   for (const name of ["antigravity_run", "antigravity_continue"]) {
