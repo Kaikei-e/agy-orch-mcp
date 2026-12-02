@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   GUARD_ENV,
+  PERMISSION_BROKER_ENV,
   SUBAGENT_MODEL_ENV,
   evaluateCommand,
   resolveSubagentTier,
@@ -126,6 +127,12 @@ function runMain(): void {
     }
 
     const { decision, reason } = evaluateCommand(commandLine);
+    if (
+      decision === "deny_unless_prior_grant" &&
+      process.env[PERMISSION_BROKER_ENV] === "acp"
+    ) {
+      return;
+    }
     process.stdout.write(`${JSON.stringify({ decision, reason })}\n`);
   } catch (error: unknown) {
     if (!guardActive && Boolean(subagentModel)) {

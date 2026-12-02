@@ -249,6 +249,26 @@ function matchesRule(part: string, rule: string): boolean {
   return true;
 }
 
+/**
+ * True when every `&&` / `||` / `;` / `|` segment of `commandLine` matches a
+ * `permissions.allow` rule and no segment matches a deny rule. Mirrors how agy
+ * itself applies `command(...)` rules, so `safe` turns honour the user's list.
+ */
+export function commandAllowedByRules(
+  commandLine: string,
+  rules: PermissionRules,
+  extraDeny?: readonly string[],
+): boolean {
+  const denyRules = [...rules.deny, ...(extraDeny ?? [])];
+  const parts = splitUnquotedOperators(commandLine);
+  if (parts.length === 0) return false;
+  return parts.every(
+    (part) =>
+      !denyRules.some((rule) => matchesRule(part, rule)) &&
+      rules.allow.some((rule) => matchesRule(part, rule)),
+  );
+}
+
 export function preflightWarnings(
   prompt: string,
   rules: PermissionRules,
