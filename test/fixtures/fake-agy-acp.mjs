@@ -227,6 +227,8 @@ async function handlePrompt(id, params) {
       isFull,
       env: {
         AGY_ORCH_MCP_GUARD: process.env.AGY_ORCH_MCP_GUARD ?? null,
+        AGY_ORCH_MCP_PERMISSION_BROKER:
+          process.env.AGY_ORCH_MCP_PERMISSION_BROKER ?? null,
         AGY_ORCH_MCP_SUBAGENT_MODEL:
           process.env.AGY_ORCH_MCP_SUBAGENT_MODEL ?? null,
         GOBIN: process.env.GOBIN ?? null,

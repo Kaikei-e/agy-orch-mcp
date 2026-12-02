@@ -81,6 +81,7 @@ function makeConfig(tmpRoot, workspace, overrides = {}) {
   const cacheRoot = path.join(tmpRoot, "cache");
   const tempBaseDir = path.join(tmpRoot, "acp-temp");
   const hooksPath = path.join(tmpRoot, "hooks.json");
+  const permissionSettingsPath = path.join(tmpRoot, "agy-settings.json");
   mkdirSync(envRoot, { recursive: true });
   mkdirSync(cacheRoot, { recursive: true });
   return {
@@ -96,6 +97,7 @@ function makeConfig(tmpRoot, workspace, overrides = {}) {
     envRoot,
     cacheRoot,
     hooksPath,
+    permissionSettingsPath,
     tempBaseDir,
     ...overrides,
   };
@@ -768,6 +770,68 @@ test("runAgyViaAcp permission handling across safe, sandbox, full, and plan mode
   assert.equal(s3.isSandbox, false);
   assert.equal(s3.isFull, true);
   assert.equal(s3.env.AGY_ORCH_MCP_GUARD, null);
+  assert.equal(s1.env.AGY_ORCH_MCP_PERMISSION_BROKER, "acp");
+  assert.equal(s2.env.AGY_ORCH_MCP_PERMISSION_BROKER, "acp");
+  assert.equal(s3.env.AGY_ORCH_MCP_PERMISSION_BROKER, null);
+});
+
+test("runAgyViaAcp safe autonomy approves permission requests covered by permissions.allow", async (t) => {
+  const tmp = makeTempDir(t);
+  const workspace = makeGitWorkspace(t);
+  const config = makeConfig(tmp, workspace);
+  writeFileSync(
+    config.permissionSettingsPath,
+    JSON.stringify({
+      permissions: {
+        allow: ["command(go)", "command(cd)", "command(git)"],
+        deny: ["command(go clean)"],
+      },
+    }),
+  );
+  const pool = makePool(tmp);
+  t.after(async () => {
+    await pool.close();
+  });
+
+  const run = (prompt, extra = {}) =>
+    runAgyViaAcp(
+      { prompt, workspace, autonomy: "safe", mode: "accept-edits", ...extra },
+      config,
+      pool,
+    );
+
+  for (const cmd of [
+    "go build ./...",
+    "go -C alt-backend/app test ./...",
+    "cd alt-backend/app && go vet ./...",
+  ]) {
+    const res = await run(`permission-command:${cmd}`);
+    assert.equal(res.ok, true, `${cmd} should be approved`);
+    assert.equal(res.response, "Approved via allow-once-1");
+  }
+
+  for (const cmd of [
+    "rm -rf tmp",
+    "go clean -modcache",
+    "go build ./... > build.log",
+    "cd app && rm -rf vendor",
+    "git push origin main",
+  ]) {
+    const res = await run(`permission-command:${cmd}`);
+    assert.equal(res.ok, false, `${cmd} should be rejected`);
+    assert.equal(res.status, "PERMISSION_DENIED");
+  }
+
+  const planned = await run("permission-command:go build ./...", {
+    mode: "plan",
+  });
+  assert.equal(planned.status, "PERMISSION_DENIED");
+
+  const sandboxed = await run("permission-command:go build ./...", {
+    autonomy: "sandbox",
+    mode: "auto",
+  });
+  assert.equal(sandboxed.status, "PERMISSION_DENIED");
 });
 
 test("runAgyViaAcp enforces timeout with session/cancel notification, force-kills stuck workers, and respects AbortSignal", async (t) => {

@@ -17,6 +17,7 @@ import {
   FIXED_DENY_RULES,
   GUARD_ENV,
   GUARD_HOOK_NAME,
+  PERMISSION_BROKER_ENV,
   SUBAGENT_MODEL_ENV,
   defaultHooksPath,
   evaluateCommand,
@@ -448,6 +449,31 @@ test("guardHookCommand end-to-end via sh -c enforces when AGY_ORCH_MCP_GUARD=1 a
   });
   assert.equal(subagentOnlyCmdRes.status, 0);
   assert.equal(subagentOnlyCmdRes.stdout, "");
+});
+
+test("guard hook defers deny_unless_prior_grant to the ACP permission broker but keeps hard denies", () => {
+  const shCommand = guardHookCommand(process.execPath, hookScriptPath);
+  const hook = (commandLine, extraEnv) => {
+    const res = spawnSync("sh", ["-c", shCommand], {
+      input: JSON.stringify({
+        toolCall: { name: "run_command", args: { CommandLine: commandLine } },
+      }),
+      encoding: "utf8",
+      env: { ...process.env, [GUARD_ENV]: "1", ...extraEnv },
+    });
+    assert.equal(res.status, 0);
+    const out = res.stdout.trim();
+    return out ? JSON.parse(out).decision : "abstain";
+  };
+  const broker = { [PERMISSION_BROKER_ENV]: "acp" };
+
+  assert.equal(hook("cargo --version", broker), "abstain");
+  assert.equal(hook("cd recap-worker && cargo build", broker), "abstain");
+  assert.equal(hook("./scripts/lint/run.sh repo", broker), "abstain");
+  assert.equal(hook("git push origin main", broker), "deny");
+  assert.equal(hook("go build ./... > build.log", broker), "deny");
+
+  assert.equal(hook("cargo --version", {}), "deny_unless_prior_grant");
 });
 
 test("guard-hook enforces SessionStart systemMessage and PreToolUse subagent/swarm model overrides", () => {
