@@ -29,6 +29,7 @@ import {
   preflightWarnings,
   type PermissionRules,
 } from "../preflight.js";
+import { isReadOnlyCommand } from "../read-only-command.js";
 import type { RunResult } from "../run-result.js";
 import { readDeniedCommands, readLastPlannerText } from "../transcript.js";
 import {
@@ -36,7 +37,11 @@ import {
   AcpSpawnError,
   AcpTransportError,
 } from "./client.js";
-import { AcpLedger } from "./ledger.js";
+import {
+  AcpLedger,
+  type AcpDeniedAction,
+  type PermissionDenialReason,
+} from "./ledger.js";
 import { AcpPool, type WarmSession } from "./pool.js";
 import {
   AcpRpcError,
@@ -207,15 +212,43 @@ function readWorkspaceChanges(
   });
 }
 
-function deniedGuidance(commands: string[] | undefined): string {
+const DENIAL_REMEDIES: Record<PermissionDenialReason, string> = {
+  "plan-mode":
+    "mode=plan approves only read-only inspection commands (git log/show/diff/status, rg, grep, ls, cat, head, tail, wc, find without -exec/-delete, sed without -i, go test/vet/list, cargo check/test); continue with mode accept-edits or auto to build, write files or run anything else.",
+  "not-allow-listed":
+    'the command is not covered by permissions.allow in ~/.gemini/antigravity-cli/settings.json: name a permitted alternative when continuing, or add its prefix (e.g. "command(bun)") before retrying.',
+  "shell-construct":
+    "redirections, command substitution and similar shell constructs are never auto-approved: ask for the plain command and let the tool result carry its output.",
+  "remote-mutation":
+    "remote mutations (git push, gh ... create/merge, ...) are always rejected for workers; the host must perform them.",
+  "sandbox-autonomy":
+    "autonomy=sandbox rejects every escalated permission request; use autonomy safe with an allow-listed command if it must run unsandboxed.",
+  "not-a-command":
+    "agy asked to approve a non-command action (e.g. access outside the workspace), which safe autonomy rejects; keep the task inside the workspace.",
+};
+
+function deniedGuidance(
+  commands: string[] | undefined,
+  actions: readonly AcpDeniedAction[] | undefined,
+): string {
   const listed = commands?.length
     ? ` Denied commands: ${commands.map((command) => `\`${command}\``).join(", ")}.`
     : "";
+  const reasons = [
+    ...new Set(
+      (actions ?? []).flatMap((action) =>
+        action.reason ? [action.reason] : [],
+      ),
+    ),
+  ];
+  const remedies =
+    reasons.length > 0
+      ? ` Why: ${reasons.map((reason) => DENIAL_REMEDIES[reason]).join(" ")}`
+      : ' Either continue this conversation stating the permitted alternative (e.g. "X is unavailable; use Y instead"), ' +
+        'or add the command prefix to permissions.allow in ~/.gemini/antigravity-cli/settings.json (e.g. "command(bun)") before retrying.';
   return (
     `agy reported denied actions under headless permission handling.${listed} ` +
-    "Review side effects with git status, then either continue this conversation stating the permitted alternative " +
-    '(e.g. "X is unavailable; use Y instead"), or add the command prefix to permissions.allow ' +
-    'in ~/.gemini/antigravity-cli/settings.json (e.g. "command(bun)") before retrying.'
+    `Review side effects with git status.${remedies}`
   );
 }
 
@@ -321,19 +354,53 @@ function extractPermissionCommand(
   return undefined;
 }
 
+function isExecRequest(params: AcpRequestPermissionParams): boolean {
+  const toolCall = params.toolCall;
+  return (
+    toolCall?.kind === "execute" ||
+    toolCall?.name === "run_command" ||
+    toolCall?.name === "RunCommand"
+  );
+}
+
 function isAllowListedCommand(
   params: AcpRequestPermissionParams,
   commandText: string | undefined,
   rules: PermissionRules,
 ): boolean {
-  const toolCall = params.toolCall;
-  const isExec =
-    toolCall?.kind === "execute" ||
-    toolCall?.name === "run_command" ||
-    toolCall?.name === "RunCommand";
-  if (!isExec || commandText === undefined) return false;
+  if (!isExecRequest(params) || commandText === undefined) return false;
   if (evaluateCommand(commandText).decision === "deny") return false;
   return commandAllowedByRules(commandText, rules, FIXED_DENY_RULES);
+}
+
+function denialReason(
+  params: AcpRequestPermissionParams,
+  commandText: string | undefined,
+  autonomy: AcpAutonomy,
+  mode: AcpRunMode,
+  rules: PermissionRules,
+): PermissionDenialReason | undefined {
+  const isExec = isExecRequest(params);
+  const verdict =
+    commandText !== undefined ? evaluateCommand(commandText) : undefined;
+  if (verdict?.rule === "remote") return "remote-mutation";
+  // `plan` still inspects: it runs what autonomy permits as long as every
+  // segment only reads (git log/diff, rg, find without -exec, go test, ...).
+  if (
+    mode === "plan" &&
+    !(isExec && commandText !== undefined && isReadOnlyCommand(commandText))
+  ) {
+    return "plan-mode";
+  }
+  if (autonomy === "full") return undefined;
+  if (autonomy === "sandbox") return "sandbox-autonomy";
+  if (!isExec || commandText === undefined) return "not-a-command";
+  if (verdict?.decision === "deny") return "shell-construct";
+  // agy asks for `unsandboxed(<cmd>)` even when `command(<cmd>)` is allow-listed,
+  // so `safe` approves exactly the commands the user's permissions.allow covers.
+  return isAllowListedCommand(params, commandText, rules)
+    ? undefined
+    : "not-allow-listed";
 }
 
 function decidePermission(
@@ -345,22 +412,15 @@ function decidePermission(
 ): AcpRequestPermissionResult {
   const options = params.options ?? [];
   const commandText = extractPermissionCommand(params);
-  const isRemoteMutation =
-    commandText !== undefined && evaluateCommand(commandText).rule === "remote";
-  // agy asks for `unsandboxed(<cmd>)` even when `command(<cmd>)` is allow-listed,
-  // so `safe` approves exactly the commands the user's permissions.allow covers.
-  const autonomyPermits =
-    autonomy === "full" ||
-    (autonomy === "safe" && isAllowListedCommand(params, commandText, rules));
-  const shouldReject = !autonomyPermits || mode === "plan" || isRemoteMutation;
+  const reason = denialReason(params, commandText, autonomy, mode, rules);
 
-  if (shouldReject) {
+  if (reason !== undefined) {
     const rejectOnce = options.find((opt) => opt.kind === "reject_once");
     if (rejectOnce) {
-      ledger.recordPermissionDenial(params, "rejected");
+      ledger.recordPermissionDenial(params, "rejected", reason);
       return selectPermissionOutcome(rejectOnce.optionId);
     }
-    ledger.recordPermissionDenial(params, "cancelled");
+    ledger.recordPermissionDenial(params, "cancelled", reason);
     return cancelPermissionOutcome();
   }
 
@@ -758,7 +818,7 @@ export async function runAgyViaAcp(
         error = "agy refused the request";
       } else if (ledger.hasDenials()) {
         status = "PERMISSION_DENIED";
-        error = deniedGuidance(deniedCommands);
+        error = deniedGuidance(deniedCommands, deniedActions);
       } else if (!responseText.trim()) {
         status = "EMPTY_RESPONSE";
         error =
