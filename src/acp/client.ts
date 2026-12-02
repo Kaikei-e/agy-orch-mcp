@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { unlinkSync } from "node:fs";
 import path from "node:path";
+import { filterHostSessionEnv } from "../process.js";
 import { version as pkgVersion } from "../version.js";
 import {
   ACP_PROTOCOL_VERSION,
@@ -234,7 +235,7 @@ export class AcpClient {
     this.controlTimeoutMs = options.controlTimeoutMs ?? 30_000;
     this.maxStderrBytes = options.maxStderrBytes ?? 8_192;
     this.effectiveEnv = {
-      ...process.env,
+      ...filterHostSessionEnv(process.env),
       ...options.env,
       NO_COLOR: "1",
     };

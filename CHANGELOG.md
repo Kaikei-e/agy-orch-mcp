@@ -62,6 +62,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- Spawned `agy` workers (`ProcessRunner` in `src/process.ts` and `AcpClient` in `src/acp/client.ts`) no longer inherit host Claude Code session environment variables (`CLAUDECODE`, `CLAUDE_PROJECT_DIR`, `CLAUDE_ENV_FILE`, and `CLAUDE_CODE_*`), while preserving all other inherited variables, `NO_COLOR=1`, and any explicit caller-provided `options.env` overrides.
 - ACP `mode: "plan"` no longer rejects every permission request: commands that autonomy already permits run when every segment only inspects the workspace (`src/read-only-command.ts`: `git log/show/diff/status`, `rg`, `grep`, `ls`, `cat`, `find` without `-exec`/`-delete`, `sed` without `-i`, `go test`/`vet`/`list`, `cargo check`/`test`, ...), so read-only audits can run allow-listed `go test` and `find`; builds, writes, redirections and remote mutations stay rejected.
 - `PERMISSION_DENIED` guidance names why each request was refused (`denied_actions[].reason`: `plan-mode`, `not-allow-listed`, `shell-construct`, `remote-mutation`, `sandbox-autonomy`, `not-a-command`) instead of always advising to extend `permissions.allow`, which misled hosts when the command was already allow-listed.
 - Isolated `full` environments point `GOPROXY` at the host module download cache (`file://$GOMODCACHE/cache/download`, then the original proxy), so sandboxed workers with no network can still build Go modules the host has already downloaded, without writing into the host cache.

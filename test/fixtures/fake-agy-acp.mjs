@@ -219,6 +219,15 @@ async function handlePrompt(id, params) {
     process.exit(137);
   }
 
+  if (text === "inspect-env") {
+    sendSessionUpdate(sessionId, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: JSON.stringify(process.env) },
+    });
+    sendResult(id, { stopReason: "end_turn" });
+    return;
+  }
+
   if (text === "inspect") {
     const payload = {
       pid: process.pid,
