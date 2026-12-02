@@ -25,7 +25,7 @@ import {
   installGuard,
 } from "../dist/guard.js";
 import { isolatedEnv } from "../dist/isolation.js";
-import { ProcessRunner } from "../dist/process.js";
+import { ProcessRunner, filterHostSessionEnv } from "../dist/process.js";
 import { transcriptPath } from "../dist/transcript.js";
 
 const fixture = fileURLToPath(new URL("./fixtures/agy.mjs", import.meta.url));
@@ -399,6 +399,76 @@ test("env option merges over process.env while preserving NO_COLOR=1", async (t)
     custom: "isolated-value",
     noColor: "1",
   });
+});
+
+test("filterHostSessionEnv and ProcessRunner drop host session env vars while keeping unrelated vars and explicit options.env", async (t) => {
+  const hostVars = {
+    CLAUDECODE: "1",
+    CLAUDE_PROJECT_DIR: "/host/project",
+    CLAUDE_ENV_FILE: "/tmp/claude-env",
+    CLAUDE_CODE_SESSION_ID: "session-123",
+    CLAUDE_CODE_ENTRYPOINT: "cli",
+    CLAUDE_CODE_MESSAGING_SOCKET: "/tmp/claude.sock",
+    CLAUDE_CODE_MESSAGING_TOKEN: "secret-token",
+  };
+  const filtered = filterHostSessionEnv({
+    ...hostVars,
+    PATH: "/usr/bin",
+    HOME: "/home/tester",
+    CLAUDE_UNRELATED: "keep-me",
+  });
+  for (const key of Object.keys(hostVars)) {
+    assert.equal(key in filtered, false, key);
+  }
+  assert.equal(filtered.PATH, "/usr/bin");
+  assert.equal(filtered.HOME, "/home/tester");
+  assert.equal(filtered.CLAUDE_UNRELATED, "keep-me");
+
+  const previous = new Map();
+  for (const [key, value] of Object.entries(hostVars)) {
+    previous.set(key, process.env[key]);
+    process.env[key] = value;
+  }
+  const runner = new ProcessRunner();
+  t.after(async () => {
+    await runner.close();
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  const dumpEnvScript = "process.stdout.write(JSON.stringify(process.env))";
+  const defaultRes = await runner.run({
+    bin: process.execPath,
+    args: ["-e", dumpEnvScript],
+    cwd: process.cwd(),
+    timeoutMs: 5_000,
+    maxBufferBytes: 1_000_000,
+  });
+  assert.equal(defaultRes.exitCode, 0);
+  const childEnv = JSON.parse(defaultRes.stdout);
+  for (const key of Object.keys(hostVars)) {
+    assert.equal(key in childEnv, false, key);
+  }
+  assert.equal(childEnv.PATH, process.env.PATH);
+  assert.equal(childEnv.HOME, process.env.HOME);
+  assert.equal(childEnv.NO_COLOR, "1");
+
+  const overrideRes = await runner.run({
+    bin: process.execPath,
+    args: ["-e", dumpEnvScript],
+    cwd: process.cwd(),
+    timeoutMs: 5_000,
+    maxBufferBytes: 1_000_000,
+    env: { CLAUDE_PROJECT_DIR: "/explicit/workspace" },
+  });
+  assert.equal(overrideRes.exitCode, 0);
+  const overrideEnv = JSON.parse(overrideRes.stdout);
+  assert.equal(overrideEnv.CLAUDE_PROJECT_DIR, "/explicit/workspace");
+  assert.equal("CLAUDECODE" in overrideEnv, false);
+  assert.equal("CLAUDE_CODE_SESSION_ID" in overrideEnv, false);
+  assert.equal(overrideEnv.NO_COLOR, "1");
 });
 
 test(

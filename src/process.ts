@@ -25,6 +25,30 @@ export interface ProcessOptions {
   onQueued?: (position: number) => void;
 }
 
+const HOST_SESSION_ENV_NAMES = new Set([
+  "CLAUDECODE",
+  "CLAUDE_PROJECT_DIR",
+  "CLAUDE_ENV_FILE",
+]);
+const HOST_SESSION_ENV_PREFIX = "CLAUDE_CODE_";
+
+export function filterHostSessionEnv(
+  env: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+  const filtered: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (
+      value === undefined ||
+      HOST_SESSION_ENV_NAMES.has(key) ||
+      key.startsWith(HOST_SESSION_ENV_PREFIX)
+    ) {
+      continue;
+    }
+    filtered[key] = value;
+  }
+  return filtered;
+}
+
 const failureResult = (
   failure: ProcessResult["failure"],
   error: string,
@@ -235,7 +259,11 @@ export class ProcessRunner {
       try {
         child = spawn(options.bin, options.args, {
           cwd: options.cwd,
-          env: { ...process.env, ...options.env, NO_COLOR: "1" },
+          env: {
+            ...filterHostSessionEnv(process.env),
+            ...options.env,
+            NO_COLOR: "1",
+          },
           stdio: ["ignore", "pipe", "pipe"],
           detached: process.platform !== "win32",
           windowsHide: true,

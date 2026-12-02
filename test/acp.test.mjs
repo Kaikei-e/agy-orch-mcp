@@ -1758,3 +1758,57 @@ test("pruneOrphanAcpTempDirs and pruneEnvRoots preserve live-PID ACP dirs and cl
   assert.equal(existsSync(oldLiveAcp), true);
   assert.equal(existsSync(oldDeadAcp), false);
 });
+
+test("AcpClient strips host session env vars while preserving unrelated vars and explicit env overrides", async (t) => {
+  const hostVars = {
+    CLAUDECODE: "1",
+    CLAUDE_PROJECT_DIR: "/host/project",
+    CLAUDE_ENV_FILE: "/tmp/claude-env",
+    CLAUDE_CODE_SESSION_ID: "session-acp",
+    CLAUDE_CODE_MESSAGING_TOKEN: "secret-token",
+  };
+  const previous = new Map();
+  for (const [key, value] of Object.entries(hostVars)) {
+    previous.set(key, process.env[key]);
+    process.env[key] = value;
+  }
+  const tmp = makeTempDir(t);
+  const workspace = makeTempDir(t, "agy-acp-env-");
+  const pool = makePool(tmp);
+  t.after(async () => {
+    await pool.close();
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  const config = makeConfig(tmp, workspace);
+  const defaultRes = await runAgyViaAcp(
+    { prompt: "inspect-env", workspace },
+    config,
+    pool,
+  );
+  assert.equal(defaultRes.ok, true);
+  const childEnv = JSON.parse(defaultRes.response);
+  for (const key of Object.keys(hostVars)) {
+    assert.equal(key in childEnv, false, key);
+  }
+  assert.equal(childEnv.PATH, process.env.PATH);
+  assert.equal(childEnv.HOME, process.env.HOME);
+  assert.equal(childEnv.NO_COLOR, "1");
+
+  const overrideRes = await runAgyViaAcp(
+    { prompt: "inspect-env", workspace },
+    makeConfig(tmp, workspace, {
+      acpEnv: { CLAUDE_PROJECT_DIR: "/explicit/acp-workspace" },
+    }),
+    pool,
+  );
+  assert.equal(overrideRes.ok, true);
+  const overrideEnv = JSON.parse(overrideRes.response);
+  assert.equal(overrideEnv.CLAUDE_PROJECT_DIR, "/explicit/acp-workspace");
+  assert.equal("CLAUDECODE" in overrideEnv, false);
+  assert.equal("CLAUDE_CODE_SESSION_ID" in overrideEnv, false);
+  assert.equal(overrideEnv.NO_COLOR, "1");
+});
