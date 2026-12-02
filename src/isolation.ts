@@ -1,8 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  realpathSync,
+} from "node:fs";
 import { chmod, lstat, readdir, rename, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 export type IsolationMode = "full" | "install" | "off";
 
@@ -165,6 +172,16 @@ export async function pruneSandboxEnvRoot(
   await pruneEnvRoots(envRoot, options);
 }
 
+/** The host's module download cache, readable as a `file://` GOPROXY. */
+function hostGoModDownloadDir(): string | undefined {
+  const gopath =
+    (process.env.GOPATH ?? "").split(path.delimiter)[0] ||
+    path.join(os.homedir(), "go");
+  const modCache = process.env.GOMODCACHE || path.join(gopath, "pkg", "mod");
+  const download = path.join(modCache, "cache", "download");
+  return existsSync(download) ? download : undefined;
+}
+
 export function isolatedEnv(
   mode: IsolationMode,
   runRoot: string,
@@ -225,6 +242,19 @@ export function isolatedEnv(
     env.CARGO_HOME = cargoHome;
     env.GOMODCACHE = goModCache;
     env.GOCACHE = goCache;
+    // Sandboxed workers have no network: fill the isolated module cache from
+    // the host's download cache (read-only) before falling back to the proxy.
+    const hostDownload = hostGoModDownloadDir();
+    if (
+      hostDownload &&
+      path.resolve(hostDownload) !==
+        path.resolve(goModCache, "cache", "download")
+    ) {
+      env.GOPROXY = [
+        pathToFileURL(hostDownload).href,
+        process.env.GOPROXY || "https://proxy.golang.org,direct",
+      ].join(",");
+    }
     env.npm_config_cache = npmCache;
     env.npm_config_store_dir = pnpmStore;
     env.BUN_INSTALL_CACHE_DIR = bunCache;

@@ -13,6 +13,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import {
   isolatedEnv,
   pruneEnvRoots,
@@ -492,4 +493,42 @@ test("pruneSandboxEnvRoot skips missing dirs without creating them, prunes stale
     /not a regular directory/i,
   );
   assert.equal(existsSync(victimChild), true);
+});
+
+test("isolatedEnv full mode seeds the isolated module cache from the host's download cache", (t) => {
+  const temp = mkdtempSync(path.join(os.tmpdir(), "agy-iso-goproxy-"));
+  const saved = {
+    GOMODCACHE: process.env.GOMODCACHE,
+    GOPROXY: process.env.GOPROXY,
+  };
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(temp, { recursive: true, force: true });
+  });
+  const hostModCache = path.join(temp, "host-mod");
+  mkdirSync(path.join(hostModCache, "cache", "download"), { recursive: true });
+  process.env.GOMODCACHE = hostModCache;
+  process.env.GOPROXY = "https://proxy.example,direct";
+
+  const env = isolatedEnv(
+    "full",
+    path.join(temp, "env", "c1"),
+    path.join(temp, "cache"),
+  );
+  assert.equal(
+    env.GOPROXY,
+    `${pathToFileURL(path.join(hostModCache, "cache", "download")).href},https://proxy.example,direct`,
+  );
+  assert.equal(env.GOMODCACHE, path.join(temp, "cache", "go-mod"));
+
+  process.env.GOMODCACHE = path.join(temp, "absent");
+  const bare = isolatedEnv(
+    "full",
+    path.join(temp, "env", "c2"),
+    path.join(temp, "cache"),
+  );
+  assert.equal(bare.GOPROXY, undefined);
 });
