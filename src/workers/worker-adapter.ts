@@ -8,7 +8,7 @@ import type {
 
 export interface WorkerExecutionRequest extends BaseWorkerExecutionRequest {
   resume?: {
-    consume: () => boolean;
+    consume: (reason?: FailureClass) => boolean;
   };
 }
 

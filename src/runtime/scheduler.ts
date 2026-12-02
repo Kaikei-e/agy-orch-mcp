@@ -1002,7 +1002,7 @@ export class Scheduler {
         timeoutMs: taskTimeoutMs,
         signal: childController.signal,
         resume: {
-          consume: () => {
+          consume: (reason = "WORKER_TIMEOUT") => {
             if (
               this.cancellation.isAborted ||
               this.getRemainingWallTimeMs() < 60_000
@@ -1021,7 +1021,7 @@ export class Scheduler {
                 event_type: "budget_consumed",
                 task_id: taskId,
                 attempt: task.attempts,
-                failure_class: "WORKER_TIMEOUT",
+                failure_class: reason,
                 status: "resume",
                 metrics: { worker_calls: this.metrics.workerCalls },
               });
