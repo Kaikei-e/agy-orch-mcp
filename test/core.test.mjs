@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  existsSync,
   mkdtempSync,
   mkdirSync,
   realpathSync,
@@ -9,10 +10,16 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { MAX_TURN_SECONDS, buildArgs, parseAgyOutput } from "../dist/agy.js";
+import {
+  MAX_TURN_SECONDS,
+  buildArgs,
+  parseAgyOutput,
+  runAgy,
+} from "../dist/agy.js";
 import { loadConfig, resolveWorkspace } from "../dist/config.js";
 import { sessionSettingsJson } from "../dist/guard.js";
 import { HANDOFF_JSON_SCHEMA } from "../dist/handoff-schema.js";
+import { sandboxTempBasePath } from "../dist/isolation.js";
 import { toToolResult } from "../dist/result.js";
 
 test("configuration validates numeric limits and booleans", () => {
@@ -69,9 +76,9 @@ test("configuration validates AGY_MCP_DEFAULT_MODEL", () => {
     );
   }
   assert.equal(loadConfig({}).defaultModel, "gemini-4-neon-high");
-  assert.equal(loadConfig({}).reasoningModel, "gemini-4-carbon-high");
-  assert.equal(loadConfig({}).subagentModel, "gemini-4-argon-medium");
-  assert.equal(loadConfig({}).fastModel, "gemini-4-argon-medium");
+  assert.equal(loadConfig({}).reasoningModel, "gemini-4-neon-xhigh");
+  assert.equal(loadConfig({}).subagentModel, "gemini-4-hydrogen-high");
+  assert.equal(loadConfig({}).fastModel, "gemini-4-hydrogen-high");
   assert.equal(
     loadConfig({ AGY_MCP_DEFAULT_MODEL: "test-model" }).defaultModel,
     "test-model",
@@ -179,6 +186,20 @@ test("argv keeps prompts literal and permission bypass opt-in", () => {
   const fullArgs = buildArgs({ ...options, autonomy: "full" });
   assert.ok(fullArgs.includes("--dangerously-skip-permissions"));
   assert.ok(!fullArgs.includes("--settings"));
+
+  const autoXhigh = buildArgs({
+    ...options,
+    mode: "auto",
+    effort: "xhigh",
+  });
+  assert.equal(autoXhigh[autoXhigh.indexOf("--mode") + 1], "auto");
+  assert.equal(autoXhigh[autoXhigh.indexOf("--effort") + 1], "xhigh");
+
+  const maxEffort = buildArgs({
+    ...options,
+    effort: "max",
+  });
+  assert.equal(maxEffort[maxEffort.indexOf("--effort") + 1], "max");
 });
 
 test("parsing supports direct JSON and stream results with trailing logs", () => {
@@ -259,4 +280,139 @@ test("malformed CLI strings cannot evade the MCP result budget through JSON esca
     result.structuredContent,
   );
   assert.equal(result.structuredContent.truncated, true);
+});
+
+test("runAgy classifies agy v1.5.20 missing conversation stderr as CONVERSATION_NOT_FOUND", async () => {
+  const config = loadConfig({
+    AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+    AGY_MCP_ENV_ISOLATION: "off",
+    AGY_MCP_GUARD: "off",
+  });
+
+  const missingId = "055a398f-db14-4c5f-abbb-1bf03f8120a7";
+  const convNotFoundRunner = {
+    run: async () => ({
+      stdout: "",
+      stderr: `Error: conversation "${missingId}" not found\n`,
+      exitCode: 1,
+    }),
+  };
+  const convRes = await runAgy(
+    {
+      prompt: "resume",
+      workspace: process.cwd(),
+      conversationId: missingId,
+    },
+    config,
+    convNotFoundRunner,
+  );
+  assert.equal(convRes.ok, false);
+  assert.equal(convRes.status, "CONVERSATION_NOT_FOUND");
+  assert.match(convRes.error ?? "", /not found/i);
+  assert.match(convRes.error ?? "", /antigravity_run/);
+
+  const sessionNotFoundRunner = {
+    run: async () => ({
+      stdout: "",
+      stderr: "rpc error: session not found\n",
+      exitCode: 1,
+    }),
+  };
+  const sessionRes = await runAgy(
+    {
+      prompt: "resume",
+      workspace: process.cwd(),
+      conversationId: missingId,
+    },
+    config,
+    sessionNotFoundRunner,
+  );
+  assert.equal(sessionRes.ok, false);
+  assert.equal(sessionRes.status, "CONVERSATION_NOT_FOUND");
+  assert.match(sessionRes.error ?? "", /antigravity_run/);
+});
+
+test("runAgy redirects outside env/cache roots to sandbox-safe temp base for sandbox autonomy and auto mode", async (t) => {
+  const fakeTmp = mkdtempSync(path.join(os.tmpdir(), "agy-sandbox-run-tmp-"));
+  const origTmpdir = process.env.TMPDIR;
+  process.env.TMPDIR = fakeTmp;
+  t.after(() => {
+    if (origTmpdir === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = origTmpdir;
+    rmSync(fakeTmp, { recursive: true, force: true });
+  });
+
+  const expectedSandboxBase = sandboxTempBasePath(fakeTmp);
+  const expectedSandboxEnv = path.join(expectedSandboxBase, "env");
+  const expectedSandboxCache = path.join(expectedSandboxBase, "cache");
+
+  // Point envRoot/cacheRoot at a path outside both fakeTmp and workspace;
+  // sandbox/auto runs must never try to create directories there.
+  const outsideState = path.join(os.homedir(), ".local", "state");
+  const config = loadConfig({
+    AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+    XDG_STATE_HOME: outsideState,
+    AGY_MCP_ENV_ISOLATION: "full",
+    AGY_MCP_GUARD: "off",
+  });
+
+  const convIdSandbox = "11111111-1111-4111-8111-111111111111";
+  const observedSandboxEnvs = [];
+  const fakeRunner = {
+    run: async (opts) => {
+      observedSandboxEnvs.push(opts.env);
+      const id =
+        observedSandboxEnvs.length === 1
+          ? convIdSandbox
+          : "22222222-2222-4222-8222-222222222222";
+      return {
+        stdout: JSON.stringify({
+          event: "result",
+          result: { status: "SUCCESS", response: "ok", conversation_id: id },
+        }),
+        stderr: "",
+        exitCode: 0,
+      };
+    },
+  };
+
+  const sandboxRes = await runAgy(
+    { prompt: "run in sandbox", workspace: process.cwd(), autonomy: "sandbox" },
+    config,
+    fakeRunner,
+  );
+  assert.equal(sandboxRes.ok, true);
+  assert.ok(observedSandboxEnvs[0].GOBIN.startsWith(expectedSandboxEnv));
+  assert.ok(observedSandboxEnvs[0].GOCACHE.startsWith(expectedSandboxCache));
+  assert.equal(existsSync(path.join(expectedSandboxEnv, convIdSandbox)), true);
+
+  const autoRes = await runAgy(
+    { prompt: "run in auto mode", workspace: process.cwd(), mode: "auto" },
+    config,
+    fakeRunner,
+  );
+  assert.equal(autoRes.ok, true);
+  assert.ok(observedSandboxEnvs[1].GOBIN.startsWith(expectedSandboxEnv));
+  assert.ok(observedSandboxEnvs[1].GOCACHE.startsWith(expectedSandboxCache));
+
+  // Tampered sandbox temp base (symlink) must fail closed
+  const tamperedTmp = mkdtempSync(
+    path.join(os.tmpdir(), "agy-sandbox-tamper-"),
+  );
+  const decoyTarget = mkdtempSync(path.join(os.tmpdir(), "agy-sandbox-decoy-"));
+  t.after(() => {
+    rmSync(tamperedTmp, { recursive: true, force: true });
+    rmSync(decoyTarget, { recursive: true, force: true });
+  });
+  symlinkSync(decoyTarget, sandboxTempBasePath(tamperedTmp), "dir");
+  process.env.TMPDIR = tamperedTmp;
+  await assert.rejects(
+    () =>
+      runAgy(
+        { prompt: "tampered", workspace: process.cwd(), autonomy: "sandbox" },
+        config,
+        fakeRunner,
+      ),
+    /not a regular directory/i,
+  );
 });

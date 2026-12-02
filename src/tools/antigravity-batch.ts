@@ -7,6 +7,7 @@
  * and returns structuredContent with a compact human text digest.
  */
 import type { CallToolResult } from "@modelcontextprotocol/server";
+import type { AcpPool } from "../acp/index.js";
 import type { ArtifactStore } from "../artifacts/store.js";
 import { resolveWorkspace, type Config as BridgeConfig } from "../config.js";
 import type { ProcessRunner } from "../process.js";
@@ -24,6 +25,7 @@ export interface BatchToolOptions {
   store: ArtifactStore;
   config: BridgeConfig;
   runner?: ProcessRunner;
+  acpPool?: AcpPool;
   worker?: WorkerAdapter;
   signal?: AbortSignal;
 }
@@ -138,7 +140,10 @@ export async function executeBatchTool(
         isError: true,
       };
     }
-    worker = createAntigravityWorker(options.config, options.runner);
+    worker = createAntigravityWorker(options.config, {
+      runner: options.runner,
+      acpPool: options.acpPool,
+    });
   }
 
   try {

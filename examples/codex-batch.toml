@@ -3,13 +3,18 @@ command = "node"
 args = ["/absolute/path/to/agy-orch-mcp/dist/index.js"]
 enabled_tools = ["antigravity_batch", "antigravity_fetch"]
 startup_timeout_sec = 20
-tool_timeout_sec = 1860
+# Matches the 2-hour default `maxWallTimeMs = 7_200_000` batch budget plus a 60s margin
+# (Codex stays on synchronous MCP calls because MCP Tasks are gated on client capability).
+tool_timeout_sec = 7260
 supports_parallel_tool_calls = true
 
 [mcp_servers.agy_orch.env]
 AGY_MCP_ENABLE_BATCH = "true"
 AGY_MCP_TOOL_SURFACE = "batch"
 AGY_MCP_MAX_CONCURRENT = "8"
+# Optional persistent ACP transport ("cli" default; set "acp" to reuse `agy acp --stdio` workers across batch tasks):
+# AGY_MCP_TRANSPORT = "acp"
+# AGY_MCP_ACP_IDLE_TIMEOUT_SEC = "300"
 
 [mcp_servers.agy_orch.tools.antigravity_batch]
 output_token_limit = 1800

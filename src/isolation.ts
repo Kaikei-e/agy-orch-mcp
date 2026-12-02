@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { chmod, lstat, readdir, rename, rm } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 
 export type IsolationMode = "full" | "install" | "off";
@@ -8,6 +9,160 @@ export type IsolationMode = "full" | "install" | "off";
 export interface PruneEnvOptions {
   maxAgeMs?: number;
   pendingMaxAgeMs?: number;
+}
+
+export interface SandboxTempPaths {
+  base: string;
+  envRoot: string;
+  cacheRoot: string;
+}
+
+export interface SandboxSafeRootsResult {
+  envRoot: string;
+  cacheRoot: string;
+  redirected: boolean;
+}
+
+function currentUid(): number | undefined {
+  return typeof process.getuid === "function" ? process.getuid() : undefined;
+}
+
+function isWithinDir(candidate: string, base: string): boolean {
+  const rel = path.relative(path.resolve(base), path.resolve(candidate));
+  return (
+    rel === "" ||
+    (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
+  );
+}
+
+function resolveCanonical(target: string): string {
+  const resolved = path.resolve(target);
+  const missingSegments: string[] = [];
+  let current = resolved;
+  while (true) {
+    try {
+      const real = realpathSync(current);
+      return missingSegments.length > 0
+        ? path.join(real, ...missingSegments.reverse())
+        : real;
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return resolved;
+      missingSegments.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+function ensureSecureDir(dir: string, uid: number | undefined): void {
+  try {
+    mkdirSync(dir, { mode: 0o700 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+      throw error;
+    }
+  }
+  const st = lstatSync(dir);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new Error(`Sandbox temp path is not a regular directory: ${dir}`);
+  }
+  if (uid !== undefined && st.uid !== uid) {
+    throw new Error(
+      `Sandbox temp directory ${dir} is owned by uid ${st.uid}, expected ${uid}`,
+    );
+  }
+  if (uid !== undefined && (st.mode & 0o777) !== 0o700) {
+    chmodSync(dir, 0o700);
+  }
+}
+
+export function sandboxTempBasePath(tmpRoot: string = os.tmpdir()): string {
+  const uid = currentUid();
+  return path.join(path.resolve(tmpRoot), `agy-orch-${uid ?? "user"}`);
+}
+
+export function resolveSandboxTempBase(
+  tmpRoot: string = os.tmpdir(),
+): SandboxTempPaths {
+  const uid = currentUid();
+  const base = sandboxTempBasePath(tmpRoot);
+  ensureSecureDir(base, uid);
+  const envRoot = path.join(base, "env");
+  const cacheRoot = path.join(base, "cache");
+  ensureSecureDir(envRoot, uid);
+  ensureSecureDir(cacheRoot, uid);
+  return { base, envRoot, cacheRoot };
+}
+
+export function sandboxSafeRoots(
+  envRoot: string,
+  cacheRoot: string,
+  workspace?: string,
+  tmpRoot: string = os.tmpdir(),
+): SandboxSafeRootsResult {
+  const allowedBases = [resolveCanonical(tmpRoot)];
+  if (workspace) {
+    allowedBases.push(resolveCanonical(workspace));
+  }
+  const isSafe = (dir: string): boolean => {
+    const canonical = resolveCanonical(dir);
+    return allowedBases.some((base) => isWithinDir(canonical, base));
+  };
+
+  const envSafe = isSafe(envRoot);
+  const cacheSafe = isSafe(cacheRoot);
+  if (envSafe && cacheSafe) {
+    return { envRoot, cacheRoot, redirected: false };
+  }
+
+  const fallback = resolveSandboxTempBase(tmpRoot);
+  return {
+    envRoot: envSafe ? envRoot : fallback.envRoot,
+    cacheRoot: cacheSafe ? cacheRoot : fallback.cacheRoot,
+    redirected: true,
+  };
+}
+
+export async function pruneSandboxEnvRoot(
+  options: PruneEnvOptions = {},
+  tmpRoot: string = os.tmpdir(),
+): Promise<void> {
+  const uid = currentUid();
+  const base = sandboxTempBasePath(tmpRoot);
+  let baseStat;
+  try {
+    baseStat = await lstat(base);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  if (baseStat.isSymbolicLink() || !baseStat.isDirectory()) {
+    throw new Error(`Sandbox temp path is not a regular directory: ${base}`);
+  }
+  if (uid !== undefined && baseStat.uid !== uid) {
+    throw new Error(
+      `Sandbox temp directory ${base} is owned by uid ${baseStat.uid}, expected ${uid}`,
+    );
+  }
+
+  const envRoot = path.join(base, "env");
+  let envStat;
+  try {
+    envStat = await lstat(envRoot);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  if (envStat.isSymbolicLink() || !envStat.isDirectory()) {
+    throw new Error(`Sandbox temp path is not a regular directory: ${envRoot}`);
+  }
+  if (uid !== undefined && envStat.uid !== uid) {
+    throw new Error(
+      `Sandbox temp directory ${envRoot} is owned by uid ${envStat.uid}, expected ${uid}`,
+    );
+  }
+
+  await pruneEnvRoots(envRoot, options);
 }
 
 export function isolatedEnv(
@@ -121,6 +276,16 @@ export async function removeIsolatedEnv(runRoot: string): Promise<void> {
   await rm(runRoot, { recursive: true, force: true });
 }
 
+function isPidAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 export async function pruneEnvRoots(
   envRoot: string,
   options: PruneEnvOptions = {},
@@ -144,6 +309,11 @@ export async function pruneEnvRoots(
         if (entry.name.startsWith(".trash-")) {
           await removeIsolatedEnv(full);
         }
+        continue;
+      }
+
+      const acpMatch = /^acp-(\d+)-/.exec(entry.name);
+      if (acpMatch?.[1] && isPidAlive(Number.parseInt(acpMatch[1], 10))) {
         continue;
       }
 

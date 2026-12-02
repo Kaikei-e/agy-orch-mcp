@@ -11,6 +11,7 @@ export interface FailureClassificationInput {
   stdout?: string;
   stderr?: string;
   error?: string;
+  status?: string;
   isTimeout?: boolean;
   isWorkerTimeout?: boolean;
   isGateTimeout?: boolean;
@@ -43,6 +44,10 @@ export function classifyFailure(
 
   if (input.deniedActions && input.deniedActions.length > 0) {
     return "POLICY_DENIED";
+  }
+
+  if (input.status?.toUpperCase() === "BUSY") {
+    return "TRANSIENT_INFRA";
   }
 
   const combined = [input.error ?? "", input.stderr ?? "", input.stdout ?? ""]
@@ -142,7 +147,10 @@ export function classifyFailure(
     combined.includes("bad gateway") ||
     combined.includes("service unavailable") ||
     combined.includes("temporary failure in name resolution") ||
-    combined.includes("transient_infra")
+    combined.includes("transient_infra") ||
+    combined.includes("agy slots are in use") ||
+    combined.includes("slots stayed busy") ||
+    combined.includes("this conversation is already running")
   ) {
     return "TRANSIENT_INFRA";
   }
@@ -343,6 +351,7 @@ export function classifyWorkerFailure(
   const code =
     result.failureClass ??
     classifyFailure({
+      status: "status" in result ? result.status : undefined,
       exitCode: result.exitCode,
       stdout: result.stdout,
       stderr: result.stderr,

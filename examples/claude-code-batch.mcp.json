@@ -6,7 +6,9 @@
       "env": {
         "AGY_MCP_ENABLE_BATCH": "true",
         "AGY_MCP_TOOL_SURFACE": "batch",
-        "AGY_MCP_MAX_CONCURRENT": "8"
+        "AGY_MCP_MAX_CONCURRENT": "8",
+        "AGY_MCP_TRANSPORT": "cli",
+        "AGY_MCP_ACP_IDLE_TIMEOUT_SEC": "300"
       }
     }
   }

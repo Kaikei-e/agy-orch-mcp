@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -33,6 +34,7 @@ after(() => rmSync(defaultTestStateRoot, { recursive: true, force: true }));
 function clientPair(extraEnv = {}, options = {}) {
   const env = {
     ...process.env,
+    XDG_STATE_HOME: defaultTestStateRoot,
     AGY_MCP_BIN: fixture,
     AGY_MCP_DEFAULT_WORKSPACE: root,
     AGY_MCP_ALLOWED_ROOT: root,
@@ -40,6 +42,13 @@ function clientPair(extraEnv = {}, options = {}) {
     AGY_MCP_ENV_ROOT: defaultTestEnvRoot,
   };
   delete env.AGY_MCP_DEFAULT_MODEL;
+  delete env.AGY_MCP_SUBAGENT_MODEL;
+  delete env.AGY_MCP_FAST_MODEL;
+  delete env.AGY_MCP_REASONING_MODEL;
+  delete env.AGY_MCP_STORAGE_DIR;
+  delete env.AGY_ORCH_STORAGE_DIR;
+  delete env.AGY_MCP_TRANSPORT;
+  delete env.AGY_MCP_ACP_IDLE_TIMEOUT_SEC;
   Object.assign(env, extraEnv);
 
   const transport = new StdioClientTransport({
@@ -688,7 +697,7 @@ test("MCP env-model precedence on antigravity_run and antigravity_continue", asy
   );
   assert.equal(
     runNoModelParsed.env.AGY_ORCH_MCP_SUBAGENT_MODEL,
-    "gemini-4-argon-medium",
+    "gemini-4-hydrogen-high",
   );
 
   // 6. Built-in default model passed on antigravity_continue when neither env nor argument set
@@ -962,6 +971,8 @@ test("2026-07-28 client with tasks extension receives a task handle and tasks/ge
     stdio: ["pipe", "pipe", "pipe"],
     env: {
       ...process.env,
+      XDG_STATE_HOME: tempStateRoot,
+      AGY_MCP_STORAGE_DIR: path.join(tempStateRoot, "storage"),
       AGY_MCP_BIN: fixture,
       AGY_MCP_DEFAULT_WORKSPACE: root,
       AGY_MCP_ALLOWED_ROOT: root,
@@ -1111,6 +1122,8 @@ test("AGY_MCP_TASKS=off logs tasks_disabled to stderr and executes inline", asyn
     stdio: ["pipe", "pipe", "pipe"],
     env: {
       ...process.env,
+      XDG_STATE_HOME: defaultTestStateRoot,
+      AGY_MCP_STORAGE_DIR: path.join(defaultTestStateRoot, "storage"),
       AGY_MCP_BIN: fixture,
       AGY_MCP_DEFAULT_WORKSPACE: root,
       AGY_MCP_ALLOWED_ROOT: root,
@@ -1197,9 +1210,10 @@ test("AGY_MCP_TASKS=off logs tasks_disabled to stderr and executes inline", asyn
   assert.equal(valueOf(inlineCall.result).ok, true);
 });
 
-test("createServer honors AGY_MCP_ENV_TTL_HOURS, runs hourly env-prune callback, and clears interval on close", async (t) => {
+test("createServer honors AGY_MCP_ENV_TTL_HOURS, runs hourly env-prune callback (including sandbox temp env), and clears interval on close", async (t) => {
   const { InMemoryTransport } = await import("@modelcontextprotocol/server");
   const { loadConfig } = await import("../dist/config.js");
+  const { resolveSandboxTempBase } = await import("../dist/isolation.js");
   const { ProcessRunner } = await import("../dist/process.js");
   const { createServer } = await import("../dist/server.js");
 
@@ -1207,7 +1221,15 @@ test("createServer honors AGY_MCP_ENV_TTL_HOURS, runs hourly env-prune callback,
     path.join(os.tmpdir(), "agy-orch-server-interval-"),
   );
   const tempEnvRoot = path.join(tempStateRoot, "env");
-  t.after(() => rmSync(tempStateRoot, { recursive: true, force: true }));
+  const tempTmpRoot = path.join(tempStateRoot, "tmp");
+  mkdirSync(tempTmpRoot, { recursive: true });
+  const origTmpdir = process.env.TMPDIR;
+  process.env.TMPDIR = tempTmpRoot;
+  t.after(() => {
+    if (origTmpdir === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = origTmpdir;
+    rmSync(tempStateRoot, { recursive: true, force: true });
+  });
 
   const startupStale = path.join(tempEnvRoot, "startup-stale-2h");
   const startupFresh = path.join(tempEnvRoot, "startup-fresh-30m");
@@ -1217,6 +1239,14 @@ test("createServer honors AGY_MCP_ENV_TTL_HOURS, runs hourly env-prune callback,
   const thirtyMinsAgo = new Date(Date.now() - 30 * 60_000);
   utimesSync(startupStale, twoHoursAgo, twoHoursAgo);
   utimesSync(startupFresh, thirtyMinsAgo, thirtyMinsAgo);
+
+  const { envRoot: sandboxEnvRoot } = resolveSandboxTempBase(tempTmpRoot);
+  const sandboxStartupStale = path.join(sandboxEnvRoot, "sbx-startup-stale");
+  const sandboxStartupFresh = path.join(sandboxEnvRoot, "sbx-startup-fresh");
+  mkdirSync(sandboxStartupStale, { recursive: true });
+  mkdirSync(sandboxStartupFresh, { recursive: true });
+  utimesSync(sandboxStartupStale, twoHoursAgo, twoHoursAgo);
+  utimesSync(sandboxStartupFresh, thirtyMinsAgo, thirtyMinsAgo);
 
   const registered = [];
   const cleared = [];
@@ -1240,6 +1270,7 @@ test("createServer honors AGY_MCP_ENV_TTL_HOURS, runs hourly env-prune callback,
   });
 
   const cfg = loadConfig({
+    XDG_STATE_HOME: tempStateRoot,
     AGY_MCP_BIN: fixture,
     AGY_MCP_DEFAULT_WORKSPACE: root,
     AGY_MCP_ENV_ROOT: tempEnvRoot,
@@ -1264,8 +1295,12 @@ test("createServer honors AGY_MCP_ENV_TTL_HOURS, runs hourly env-prune callback,
     ]);
 
     // Startup sweep with AGY_MCP_ENV_TTL_HOURS=1 removes 2h-old dir (would survive 24h)
-    await waitFor(() => !existsSync(startupStale), 2_000);
+    await waitFor(
+      () => !existsSync(startupStale) && !existsSync(sandboxStartupStale),
+      2_000,
+    );
     assert.equal(existsSync(startupFresh), true);
+    assert.equal(existsSync(sandboxStartupFresh), true);
 
     const hourly = registered.find((entry) => entry.ms === 3_600_000);
     assert.ok(hourly, "createServer must register an hourly setInterval");
@@ -1283,9 +1318,20 @@ test("createServer honors AGY_MCP_ENV_TTL_HOURS, runs hourly env-prune callback,
     utimesSync(hourlyStale, twoHoursAgo, twoHoursAgo);
     utimesSync(hourlyFresh, thirtyMinsAgo, thirtyMinsAgo);
 
+    const sandboxHourlyStale = path.join(sandboxEnvRoot, "sbx-hourly-stale");
+    const sandboxHourlyFresh = path.join(sandboxEnvRoot, "sbx-hourly-fresh");
+    mkdirSync(sandboxHourlyStale, { recursive: true });
+    mkdirSync(sandboxHourlyFresh, { recursive: true });
+    utimesSync(sandboxHourlyStale, twoHoursAgo, twoHoursAgo);
+    utimesSync(sandboxHourlyFresh, thirtyMinsAgo, thirtyMinsAgo);
+
     hourly.fn();
-    await waitFor(() => !existsSync(hourlyStale), 2_000);
+    await waitFor(
+      () => !existsSync(hourlyStale) && !existsSync(sandboxHourlyStale),
+      2_000,
+    );
     assert.equal(existsSync(hourlyFresh), true);
+    assert.equal(existsSync(sandboxHourlyFresh), true);
 
     await client.close();
     await mcpServer.close();
@@ -1299,4 +1345,96 @@ test("createServer honors AGY_MCP_ENV_TTL_HOURS, runs hourly env-prune callback,
     await mcpServer.close().catch(() => {});
     await runner.close();
   }
+});
+
+test("MCP tools accept mode=auto, effort=xhigh|max, AGY_MCP_STORAGE_DIR, and classify CONVERSATION_NOT_FOUND", async (t) => {
+  const storage = mkdtempSync(path.join(os.tmpdir(), "agy-mcp-storage-dir-"));
+  const pair = await connected({
+    AGY_MCP_STORAGE_DIR: storage,
+  });
+  t.after(async () => {
+    await closePair(pair);
+    rmSync(storage, { recursive: true, force: true });
+  });
+
+  const runAuto = valueOf(
+    await pair.client.callTool({
+      name: "antigravity_run",
+      arguments: {
+        prompt: "auto-xhigh",
+        workspace: root,
+        mode: "auto",
+        effort: "xhigh",
+        timeout_seconds: 10,
+      },
+    }),
+  );
+  assert.equal(runAuto.ok, true);
+  const runAutoArgv = JSON.parse(runAuto.response).argv;
+  assert.equal(runAutoArgv[runAutoArgv.indexOf("--mode") + 1], "auto");
+  assert.equal(runAutoArgv[runAutoArgv.indexOf("--effort") + 1], "xhigh");
+
+  const contMax = valueOf(
+    await pair.client.callTool({
+      name: "antigravity_continue",
+      arguments: {
+        prompt: "auto-max",
+        conversation_id: runAuto.conversation_id,
+        workspace: root,
+        mode: "auto",
+        effort: "max",
+        timeout_seconds: 10,
+      },
+    }),
+  );
+  assert.equal(contMax.ok, true);
+  const contMaxArgv = JSON.parse(contMax.response).argv;
+  assert.equal(contMaxArgv[contMaxArgv.indexOf("--mode") + 1], "auto");
+  assert.equal(contMaxArgv[contMaxArgv.indexOf("--effort") + 1], "max");
+
+  // Large output uses AGY_MCP_STORAGE_DIR
+  const large = valueOf(
+    await pair.client.callTool({
+      name: "antigravity_run",
+      arguments: { prompt: "large", timeout_seconds: 10 },
+    }),
+  );
+  assert.equal(large.ok, true);
+  assert.ok(large.response_artifact.path.startsWith(storage));
+
+  // Missing conversation error classified as CONVERSATION_NOT_FOUND
+  const mockDir = mkdtempSync(path.join(os.tmpdir(), "agy-mcp-notfound-"));
+  const mockBin = path.join(mockDir, "agy-notfound.mjs");
+  writeFileSync(
+    mockBin,
+    `#!${process.execPath}
+const args = process.argv.slice(2);
+const idx = args.indexOf("--conversation");
+const id = idx >= 0 ? args[idx + 1] : "unknown";
+console.error(\`Error: conversation "\${id}" not found\`);
+process.exit(1);
+`,
+    "utf8",
+  );
+  chmodSync(mockBin, 0o755);
+  const notFoundPair = await connected({ AGY_MCP_BIN: mockBin });
+  t.after(async () => {
+    await closePair(notFoundPair);
+    rmSync(mockDir, { recursive: true, force: true });
+  });
+
+  const missingConv = await notFoundPair.client.callTool({
+    name: "antigravity_continue",
+    arguments: {
+      prompt: "resume missing",
+      conversation_id: "055a398f-db14-4c5f-abbb-1bf03f8120a7",
+      workspace: root,
+      timeout_seconds: 10,
+    },
+  });
+  assert.equal(missingConv.isError, true);
+  const missingVal = valueOf(missingConv);
+  assert.equal(missingVal.ok, false);
+  assert.equal(missingVal.status, "CONVERSATION_NOT_FOUND");
+  assert.match(missingVal.error, /antigravity_run/);
 });

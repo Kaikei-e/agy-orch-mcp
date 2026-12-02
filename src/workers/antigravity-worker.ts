@@ -1,5 +1,6 @@
+import type { AcpPool } from "../acp/index.js";
 import { type Config as BridgeConfig, type Config } from "../config.js";
-import { runAgy, type RunOptions } from "../agy.js";
+import { MAX_TURN_SECONDS, runAgy, type RunOptions } from "../agy.js";
 import { ProcessRunner } from "../process.js";
 import type { RunResult } from "../run-result.js";
 import type {
@@ -209,6 +210,7 @@ export class AntigravityWorker implements WorkerAdapter {
     private readonly runner: ProcessRunner = new ProcessRunner(
       config.maxConcurrent,
     ),
+    private readonly acpPool?: AcpPool,
   ) {}
 
   async execute(
@@ -232,6 +234,10 @@ export class AntigravityWorker implements WorkerAdapter {
     );
 
     const timeoutSec = Math.max(1, Math.ceil(request.timeoutMs / 1000));
+    const queueTimeoutMs = Math.min(
+      Math.max(0, Number.isFinite(request.timeoutMs) ? request.timeoutMs : 0),
+      MAX_TURN_SECONDS * 1_000,
+    );
 
     let turns = 0;
     let currentPrompt = prompt;
@@ -255,13 +261,19 @@ export class AntigravityWorker implements WorkerAdapter {
           mode: "accept-edits",
           autonomy: "safe",
           timeoutSec,
+          queueTimeoutMs,
           conversationId: currentConversationId,
           signal: request.signal,
           runId: request.runId,
           traceId: request.traceId,
         };
 
-        const runResult = await runAgy(runOptions, this.config, this.runner);
+        const runResult = await runAgy(
+          runOptions,
+          this.config,
+          this.runner,
+          this.acpPool,
+        );
         stdoutChunks.push(runResult.rawStdout ?? runResult.response ?? "");
         stderrChunks.push(runResult.stderr ?? "");
         const turnUsage = normalizeUsage(runResult.usage);
@@ -420,6 +432,7 @@ export class AntigravityWorker implements WorkerAdapter {
         }
 
         const failureClass = classifyFailure({
+          status: runResult.status,
           exitCode: runResult.exitCode,
           stdout: runResult.response,
           stderr: runResult.stderr,
@@ -472,11 +485,16 @@ export class AntigravityWorker implements WorkerAdapter {
  */
 export function createAntigravityWorker(
   config: BridgeConfig,
-  runnerOrOptions?: ProcessRunner | { runner?: ProcessRunner },
+  runnerOrOptions?:
+    ProcessRunner | { runner?: ProcessRunner; acpPool?: AcpPool },
 ): WorkerAdapter {
   const runner =
     runnerOrOptions instanceof ProcessRunner
       ? runnerOrOptions
       : (runnerOrOptions?.runner ?? new ProcessRunner(config.maxConcurrent));
-  return new AntigravityWorker(config, runner);
+  const acpPool =
+    runnerOrOptions instanceof ProcessRunner
+      ? undefined
+      : runnerOrOptions?.acpPool;
+  return new AntigravityWorker(config, runner, acpPool);
 }

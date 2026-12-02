@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import {
   GateRunner,
@@ -12,8 +13,10 @@ import {
 } from "../dist/gates/index.js";
 
 test("Gate modules", async (t) => {
-  const fixturesDir = path.join(process.cwd(), "test/fixtures/gates");
-  await fs.mkdir(fixturesDir, { recursive: true });
+  const fixturesDir = await fs.mkdtemp(path.join(os.tmpdir(), "agy-gates-"));
+  t.after(async () => {
+    await fs.rm(fixturesDir, { recursive: true, force: true });
+  });
 
   await t.test("GateRunner allowlist / denylist", async () => {
     const runner = new GateRunner({
@@ -164,8 +167,12 @@ test("Gate modules", async (t) => {
 });
 
 test("Gates advanced constraints", async (t) => {
-  const fixturesDir = path.join(process.cwd(), "test/fixtures/gates_adv");
-  await fs.mkdir(fixturesDir, { recursive: true });
+  const fixturesDir = await fs.mkdtemp(
+    path.join(os.tmpdir(), "agy-gates-adv-"),
+  );
+  t.after(async () => {
+    await fs.rm(fixturesDir, { recursive: true, force: true });
+  });
 
   const runner = new GateRunner({
     allowedExecutables: ["node"],

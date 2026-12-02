@@ -3,7 +3,7 @@ import assert from "node:assert";
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { executeBatch } from "../dist/runtime/scheduler.js";
+import { executeBatch, Scheduler } from "../dist/runtime/scheduler.js";
 import { loadConfig } from "../dist/config.js";
 import { ArtifactStore } from "../dist/artifacts/store.js";
 import { GitRepository } from "../dist/workspace/git-repository.js";
@@ -1025,7 +1025,11 @@ test("Runtime Scheduler Suite", async (t) => {
     async () => {
       const { tmpDir, repo, baseRev } = await createTempRepo();
       try {
-        const store = new ArtifactStore(tmpDir);
+        const store = new ArtifactStore(
+          tmpDir,
+          path.join(tmpDir, ".git", "agy-orch"),
+          DEFAULT_SERVER_LIMITS,
+        );
         const config = createConfig(tmpDir);
 
         const mockWorker = {
@@ -1106,7 +1110,11 @@ test("Runtime Scheduler Suite", async (t) => {
     async () => {
       const { tmpDir, baseRev } = await createTempRepo();
       try {
-        const store = new ArtifactStore(tmpDir);
+        const store = new ArtifactStore(
+          tmpDir,
+          path.join(tmpDir, ".git", "agy-orch"),
+          DEFAULT_SERVER_LIMITS,
+        );
         const config = createConfig(tmpDir);
 
         const mockSecret = "sk-ant-api03-abcdef1234567890abcdef1234567890";
@@ -1226,7 +1234,7 @@ test("Runtime Scheduler Suite", async (t) => {
   );
 
   await t.test(
-    "Escalates SEMANTIC_FAILURE from fast (gemini-4-argon-medium) to reasoning (gemini-4-carbon-high) under loadConfig defaults",
+    "Escalates SEMANTIC_FAILURE from fast (gemini-4-hydrogen-high) to reasoning (gemini-4-neon-xhigh) under loadConfig defaults",
     async () => {
       const { tmpDir, baseRev } = await createTempRepo();
       try {
@@ -1234,6 +1242,7 @@ test("Runtime Scheduler Suite", async (t) => {
         const config = loadConfig({
           AGY_MCP_DEFAULT_WORKSPACE: tmpDir,
           AGY_ORCH_STORAGE_DIR: storageDir,
+          AGY_MCP_ENV_ROOT: path.join(storageDir, "env"),
         });
         const store = new ArtifactStore(tmpDir, storageDir, config.limits);
         const observedTiers = [];
@@ -1303,7 +1312,8 @@ test("Runtime Scheduler Suite", async (t) => {
         const config = loadConfig({
           AGY_MCP_DEFAULT_WORKSPACE: tmpDir,
           AGY_ORCH_STORAGE_DIR: storageDir,
-          AGY_MCP_FAST_MODEL: "gemini-4-carbon-high",
+          AGY_MCP_ENV_ROOT: path.join(storageDir, "env"),
+          AGY_MCP_FAST_MODEL: "gemini-4-neon-xhigh",
         });
         const store = new ArtifactStore(tmpDir, storageDir, config.limits);
         const observedTiers = [];
@@ -1346,6 +1356,163 @@ test("Runtime Scheduler Suite", async (t) => {
         assert.strictEqual(response.status, "failed");
         assert.deepStrictEqual(observedTiers, ["fast"]);
         assert.strictEqual(response.metrics.escalations, 0);
+      } finally {
+        await fs.rm(tmpDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  await t.test(
+    "Scheduler passes resolved this.routing models to custom WorkerAdapters across fast, escalated reasoning, and explicit overrides",
+    async () => {
+      const { tmpDir, baseRev } = await createTempRepo();
+      try {
+        const storageDir = path.join(tmpDir, ".git", "agy-orch");
+        const config = loadConfig({
+          AGY_MCP_DEFAULT_WORKSPACE: tmpDir,
+          AGY_ORCH_STORAGE_DIR: storageDir,
+          AGY_MCP_ENV_ROOT: path.join(storageDir, "env"),
+          AGY_MCP_FAST_MODEL: "gemini-4-neon-xhigh",
+          AGY_MCP_REASONING_MODEL: "gemini-4-hydrogen-high",
+        });
+        const store = new ArtifactStore(tmpDir, storageDir, config.limits);
+        const observedCalls = [];
+
+        const customWorker = {
+          async execute(req) {
+            observedCalls.push({
+              taskId: req.task.id,
+              tier: req.tier,
+              model: req.task.worker?.model,
+            });
+            if (req.task.id === "task-routed" && req.tier === "fast") {
+              return {
+                status: "failed",
+                failureClass: "SEMANTIC_FAILURE",
+                stdout: "SEMANTIC_FAILURE: retry on reasoning",
+                stderr: "",
+                exitCode: 1,
+                message: "Need reasoning model",
+              };
+            }
+            await fs.writeFile(
+              path.join(req.workspace, "src", `${req.task.id}.js`),
+              `export const id = ${JSON.stringify(req.task.id)};\n`,
+            );
+            return {
+              status: "succeeded",
+              stdout: "ok",
+              stderr: "",
+              exitCode: 0,
+            };
+          },
+        };
+
+        const response = await executeBatch(
+          {
+            schema_version: "1",
+            workspace: {
+              root: tmpDir,
+              base_revision: baseRev,
+              dirty_policy: "reject",
+            },
+            tasks: [
+              {
+                id: "task-routed",
+                objective: "Use config fast then escalated reasoning model",
+                scope: { include: ["src/**"] },
+                owns: ["src/task-routed.js"],
+              },
+              {
+                id: "task-override",
+                objective: "Use explicit per-task model override",
+                scope: { include: ["src/**"] },
+                owns: ["src/task-override.js"],
+                worker: {
+                  tier: "fast",
+                  model: "explicit-override-model",
+                },
+              },
+            ],
+            gates: [],
+          },
+          { config, store, worker: customWorker },
+        );
+
+        assert.strictEqual(response.status, "succeeded");
+        const routedCalls = observedCalls.filter(
+          (c) => c.taskId === "task-routed",
+        );
+        assert.deepStrictEqual(routedCalls, [
+          {
+            taskId: "task-routed",
+            tier: "fast",
+            model: "gemini-4-neon-xhigh",
+          },
+          {
+            taskId: "task-routed",
+            tier: "reasoning",
+            model: "gemini-4-hydrogen-high",
+          },
+        ]);
+        const overrideCalls = observedCalls.filter(
+          (c) => c.taskId === "task-override",
+        );
+        assert.deepStrictEqual(overrideCalls, [
+          {
+            taskId: "task-override",
+            tier: "fast",
+            model: "explicit-override-model",
+          },
+        ]);
+
+        // Also verify explicit Scheduler opts.routing overrides config defaults
+        const explicitRoutingObserved = [];
+        const scheduler = new Scheduler({
+          request: {
+            schema_version: "1",
+            workspace: {
+              root: tmpDir,
+              base_revision: baseRev,
+              dirty_policy: "reject",
+            },
+            tasks: [
+              {
+                id: "task-explicit-routing",
+                objective: "Use explicit opts.routing model",
+                scope: { include: ["src/**"] },
+                owns: ["src/explicit.js"],
+              },
+            ],
+            gates: [],
+          },
+          store,
+          config,
+          routing: {
+            tiers: {
+              fast: { model: "custom-opts-fast" },
+              reasoning: { model: "custom-opts-reasoning" },
+            },
+          },
+          worker: {
+            async execute(req) {
+              explicitRoutingObserved.push(req.task.worker?.model);
+              await fs.writeFile(
+                path.join(req.workspace, "src", "explicit.js"),
+                "export const explicit = true;\n",
+              );
+              return {
+                status: "succeeded",
+                stdout: "ok",
+                stderr: "",
+                exitCode: 0,
+              };
+            },
+          },
+        });
+        const explicitRes = await scheduler.execute();
+        assert.strictEqual(explicitRes.response.status, "succeeded");
+        assert.deepStrictEqual(explicitRoutingObserved, ["custom-opts-fast"]);
       } finally {
         await fs.rm(tmpDir, { recursive: true, force: true });
       }

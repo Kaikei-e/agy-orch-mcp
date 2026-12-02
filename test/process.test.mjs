@@ -703,7 +703,7 @@ test("runAgy sets guard env, emits missing-guard and prompt preflight warnings, 
   assert.equal(missingPayload.env.AGY_ORCH_MCP_GUARD, "1");
   assert.equal(
     missingPayload.env.AGY_ORCH_MCP_SUBAGENT_MODEL,
-    "gemini-4-argon-medium",
+    "gemini-4-hydrogen-high",
   );
   assert.ok(
     missingRes.preflightWarnings?.some((w) =>
@@ -752,7 +752,7 @@ test("runAgy sets guard env, emits missing-guard and prompt preflight warnings, 
   assert.equal(offPayload.env.AGY_ORCH_MCP_GUARD, undefined);
   assert.equal(
     offPayload.env.AGY_ORCH_MCP_SUBAGENT_MODEL,
-    "gemini-4-argon-medium",
+    "gemini-4-hydrogen-high",
   );
 });
 

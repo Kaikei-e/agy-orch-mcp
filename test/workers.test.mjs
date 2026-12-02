@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { loadConfig } from "../dist/config.js";
 import { ProcessRunner } from "../dist/process.js";
-import { runAgy } from "../dist/agy.js";
+import { MAX_TURN_SECONDS, runAgy } from "../dist/agy.js";
 import { toToolResult } from "../dist/result.js";
 import {
   createAntigravityWorker,
@@ -132,6 +132,7 @@ test("Antigravity Worker - Execution with Fixture CLI", async (t) => {
     AGY_MCP_BIN: fixtureAgy,
     AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
     AGY_MCP_ENV_ROOT: tempEnvRoot,
+    AGY_ORCH_STORAGE_DIR: path.join(tempStateRoot, "storage"),
   });
   const runner = new ProcessRunner(2);
   t.after(() => runner.close());
@@ -279,6 +280,129 @@ test("Antigravity Worker - Execution with Fixture CLI", async (t) => {
       assert.equal(res.model, "custom-reasoning-model");
     },
   );
+
+  await t.test(
+    "Passes bounded queueTimeoutMs and waits in FIFO queue when ProcessRunner slots saturate",
+    async (st) => {
+      const singleSlotRunner = new ProcessRunner(1);
+      st.after(() => singleSlotRunner.close());
+
+      const observedQueueTimeouts = [];
+      const origRun = singleSlotRunner.run.bind(singleSlotRunner);
+      singleSlotRunner.run = (opts) => {
+        observedQueueTimeouts.push(opts.queueTimeoutMs);
+        return origRun(opts);
+      };
+
+      const singleWorker = createAntigravityWorker(config, singleSlotRunner);
+
+      // Verify bounding: capped at MAX_TURN_SECONDS * 1000 and floored at 0
+      const cappedRes = await singleWorker.execute(
+        createMockExecutionRequest({
+          task: createMockTask({ objective: "simple ok task" }),
+          timeoutMs: (MAX_TURN_SECONDS + 500) * 1_000,
+        }),
+      );
+      assert.equal(cappedRes.status, "succeeded");
+      assert.equal(observedQueueTimeouts.at(-1), MAX_TURN_SECONDS * 1_000);
+
+      const zeroRes = await singleWorker.execute(
+        createMockExecutionRequest({
+          task: createMockTask({ objective: "simple ok task" }),
+          timeoutMs: -50,
+        }),
+      );
+      assert.equal(zeroRes.status, "succeeded");
+      assert.equal(observedQueueTimeouts.at(-1), 0);
+
+      // Verify FIFO waiting avoids immediate BUSY crash when slot is saturated
+      const barrier = path.join(tempStateRoot, "queue-barrier");
+      const firstPromise = singleWorker.execute(
+        createMockExecutionRequest({
+          task: createMockTask({ objective: `wait:${barrier}` }),
+          timeoutMs: 10_000,
+        }),
+      );
+
+      for (let i = 0; i < 100 && !existsSync(`${barrier}.ready`); i++) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.equal(
+        existsSync(`${barrier}.ready`),
+        true,
+        "First worker must occupy the single ProcessRunner slot",
+      );
+
+      const secondPromise = singleWorker.execute(
+        createMockExecutionRequest({
+          task: createMockTask({ objective: "simple ok task" }),
+          timeoutMs: 10_000,
+        }),
+      );
+
+      // Brief pause while slot 1 is still held: second worker should queue rather than fail BUSY
+      await new Promise((r) => setTimeout(r, 60));
+      writeFileSync(`${barrier}.release`, "go");
+
+      const [firstRes, secondRes] = await Promise.all([
+        firstPromise,
+        secondPromise,
+      ]);
+      assert.equal(firstRes.status, "succeeded");
+      assert.equal(secondRes.status, "succeeded");
+      assert.equal(observedQueueTimeouts.at(-1), 10_000);
+    },
+  );
+
+  await t.test(
+    "Classifies residual BUSY after queue timeout as retryable TRANSIENT_INFRA instead of INTERNAL_ERROR",
+    async (st) => {
+      const singleSlotRunner = new ProcessRunner(1);
+      st.after(() => singleSlotRunner.close());
+      const singleWorker = createAntigravityWorker(config, singleSlotRunner);
+
+      const barrier = path.join(tempStateRoot, "busy-barrier");
+      const holderPromise = singleWorker.execute(
+        createMockExecutionRequest({
+          task: createMockTask({ objective: `wait:${barrier}` }),
+          timeoutMs: 10_000,
+        }),
+      );
+
+      try {
+        for (let i = 0; i < 100 && !existsSync(`${barrier}.ready`); i++) {
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        assert.equal(
+          existsSync(`${barrier}.ready`),
+          true,
+          "Holder worker must occupy the single ProcessRunner slot",
+        );
+
+        const busyRes = await singleWorker.execute(
+          createMockExecutionRequest({
+            task: createMockTask({ objective: "simple ok task" }),
+            timeoutMs: 80,
+          }),
+        );
+
+        assert.equal(busyRes.status, "failed");
+        assert.equal(busyRes.failureClass, "TRANSIENT_INFRA");
+        assert.match(busyRes.message ?? "", /slots stayed busy/i);
+
+        const decision = decideRoutingAction({
+          failureClass: busyRes.failureClass,
+          currentTier: "fast",
+        });
+        assert.equal(decision.action, "retry_same_tier");
+        assert.equal(decision.needsHost, false);
+      } finally {
+        writeFileSync(`${barrier}.release`, "go");
+        const holderRes = await holderPromise;
+        assert.equal(holderRes.status, "succeeded");
+      }
+    },
+  );
 });
 
 test("Failure Classifier - Taxonomy Classification", () => {
@@ -366,13 +490,34 @@ test("Failure Classifier - Taxonomy Classification", () => {
     "RATE_LIMIT",
   );
 
-  // Transient infra
+  // Transient infra (including ProcessRunner BUSY status/messages)
   assert.equal(
     classifyFailure({ stderr: "fetch failed: ECONNRESET: socket hang up" }),
     "TRANSIENT_INFRA",
   );
   assert.equal(
     classifyFailure({ stderr: "503 Service Unavailable: bad gateway" }),
+    "TRANSIENT_INFRA",
+  );
+  assert.equal(classifyFailure({ status: "BUSY" }), "TRANSIENT_INFRA");
+  assert.equal(
+    classifyFailure({
+      error: "Waited 10 seconds for a free agy slot; all 2 slots stayed busy.",
+    }),
+    "TRANSIENT_INFRA",
+  );
+  assert.equal(
+    classifyFailure({
+      error:
+        "All 4 agy slots are in use. Wait for a call to finish or raise AGY_MCP_MAX_CONCURRENT.",
+    }),
+    "TRANSIENT_INFRA",
+  );
+  assert.equal(
+    classifyFailure({
+      error:
+        "This conversation is already running. Wait for it to finish before continuing it.",
+    }),
     "TRANSIENT_INFRA",
   );
 
@@ -646,9 +791,9 @@ test("Routing Policy - Model Resolution & Tier Selection", () => {
   assert.equal(explicit.effort, "high");
   assert.equal(explicit.isExplicit, true);
 
-  // Fast tier defaults to subagentModel / fastModel (gemini-4-argon-medium)
+  // Fast tier defaults to subagentModel / fastModel (gemini-4-hydrogen-high)
   const defaultFastRes = resolveWorkerModel("fast", config);
-  assert.equal(defaultFastRes.model, "gemini-4-argon-medium");
+  assert.equal(defaultFastRes.model, "gemini-4-hydrogen-high");
   assert.equal(defaultFastRes.effort, undefined);
   assert.equal(defaultFastRes.isExplicit, false);
 
@@ -661,9 +806,9 @@ test("Routing Policy - Model Resolution & Tier Selection", () => {
   assert.equal(fastFallbackRes.effort, "low");
   assert.equal(fastFallbackRes.isExplicit, false);
 
-  // Reasoning tier defaults to gemini-4-carbon-high
+  // Reasoning tier defaults to gemini-4-neon-xhigh
   const defaultReasoningRes = resolveWorkerModel("reasoning", config);
-  assert.equal(defaultReasoningRes.model, "gemini-4-carbon-high");
+  assert.equal(defaultReasoningRes.model, "gemini-4-neon-xhigh");
   assert.equal(defaultReasoningRes.effort, undefined);
   assert.equal(defaultReasoningRes.limitationNotice, undefined);
 
@@ -692,13 +837,13 @@ test("Routing Policy - resolveWorkerModel omits effort when model slug ends with
     AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
   });
 
-  const argonFast = resolveWorkerModel("fast", defaultModelsConfig);
-  assert.equal(argonFast.model, "gemini-4-argon-medium");
-  assert.equal(argonFast.effort, undefined);
+  const hydrogenFast = resolveWorkerModel("fast", defaultModelsConfig);
+  assert.equal(hydrogenFast.model, "gemini-4-hydrogen-high");
+  assert.equal(hydrogenFast.effort, undefined);
 
-  const carbonReasoning = resolveWorkerModel("reasoning", defaultModelsConfig);
-  assert.equal(carbonReasoning.model, "gemini-4-carbon-high");
-  assert.equal(carbonReasoning.effort, undefined);
+  const neonReasoning = resolveWorkerModel("reasoning", defaultModelsConfig);
+  assert.equal(neonReasoning.model, "gemini-4-neon-xhigh");
+  assert.equal(neonReasoning.effort, undefined);
 
   for (const suffix of ["-low", "-medium", "-high", "-xhigh", "-max"]) {
     const res = resolveWorkerModel(
@@ -709,6 +854,40 @@ test("Routing Policy - resolveWorkerModel omits effort when model slug ends with
     assert.equal(res.model, `custom-model${suffix}`);
     assert.equal(res.effort, undefined);
   }
+
+  // Effort-suffixed Gemini 4 slugs omit --effort both as overrides and configured tier models
+  const neonXhighOverride = resolveWorkerModel(
+    "reasoning",
+    defaultModelsConfig,
+    "gemini-4-neon-xhigh",
+  );
+  assert.equal(neonXhighOverride.model, "gemini-4-neon-xhigh");
+  assert.equal(neonXhighOverride.effort, undefined);
+  assert.equal(neonXhighOverride.isExplicit, true);
+
+  const hydrogenHighOverride = resolveWorkerModel(
+    "fast",
+    defaultModelsConfig,
+    "gemini-4-hydrogen-high",
+  );
+  assert.equal(hydrogenHighOverride.model, "gemini-4-hydrogen-high");
+  assert.equal(hydrogenHighOverride.effort, undefined);
+  assert.equal(hydrogenHighOverride.isExplicit, true);
+
+  const suffixedTierConfig = loadConfig({
+    AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+    AGY_MCP_FAST_MODEL: "gemini-4-hydrogen-high",
+    AGY_MCP_REASONING_MODEL: "gemini-4-neon-xhigh",
+  });
+  const suffixedFast = resolveWorkerModel("fast", suffixedTierConfig);
+  assert.equal(suffixedFast.model, "gemini-4-hydrogen-high");
+  assert.equal(suffixedFast.effort, undefined);
+  assert.equal(suffixedFast.isExplicit, false);
+
+  const suffixedReasoning = resolveWorkerModel("reasoning", suffixedTierConfig);
+  assert.equal(suffixedReasoning.model, "gemini-4-neon-xhigh");
+  assert.equal(suffixedReasoning.effort, undefined);
+  assert.equal(suffixedReasoning.isExplicit, false);
 
   const plainReasoning = resolveWorkerModel(
     "reasoning",

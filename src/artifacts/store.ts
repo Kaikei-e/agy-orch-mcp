@@ -83,11 +83,13 @@ export class ArtifactStore {
     limits: ServerLimits = DEFAULT_SERVER_LIMITS,
   ) {
     this.limits = limits;
-    if (customStorageDir) {
+    if (customStorageDir && customStorageDir.trim()) {
       this.storageRoot = path.resolve(customStorageDir);
     } else {
       const stateHome =
-        process.env.XDG_STATE_HOME || path.join(homedir(), ".local", "state");
+        process.env.XDG_STATE_HOME && process.env.XDG_STATE_HOME.trim()
+          ? path.resolve(process.env.XDG_STATE_HOME.trim())
+          : path.join(homedir(), ".local", "state");
       this.storageRoot = path.join(
         stateHome,
         "agy-orch",

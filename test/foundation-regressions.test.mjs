@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -304,7 +305,7 @@ test("D: retention protects live-owner runs and only interrupts dead-owner", (t)
   assert.equal(liveReloaded.status, "running", "live owner stays running");
 });
 
-test("D: retention uses atomic trash instead of rm", (t) => {
+test("D: retention uses atomic trash and reclaims deleted runs from disk", (t) => {
   const { store, tmpDir } = tmpStore(t);
   const runId = "trash-me";
   const m = store.initRun(runId, tmpDir);
@@ -313,11 +314,16 @@ test("D: retention uses atomic trash instead of rm", (t) => {
 
   enforceRetentionAndRecovery(store, { maxRuns: 0, maxAgeMs: 0 });
 
-  // Run dir should be gone but trash dir should exist
+  // Run dir should be gone and trash dir should exist without leaking deleted entries
   const runDir = store.getRunDir(runId);
   assert.ok(!existsSync(runDir), "run dir must be removed");
   const trashDir = path.join(store.getStorageRoot(), "trash");
   assert.ok(existsSync(trashDir), "trash dir must exist");
+  assert.deepEqual(
+    readdirSync(trashDir),
+    [],
+    "trashed run must be deleted from disk instead of accumulating in trash/",
+  );
 });
 
 // ── E. UTF-8 exact bytes: 1/2/4-byte codepoints + cursor reconstruction ──
@@ -612,7 +618,15 @@ test("manifest artifact bytes and sha256 are accurate", (t) => {
 test("H: store does NOT use .git directory for storage", (t) => {
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), "agy-regr-xdg-"));
   mkdirSync(path.join(tmpDir, ".git"), { recursive: true });
+  const prevXdgStateHome = process.env.XDG_STATE_HOME;
+  const xdgStateHome = path.join(tmpDir, "xdg-state");
+  process.env.XDG_STATE_HOME = xdgStateHome;
   t.after(() => {
+    if (prevXdgStateHome === undefined) {
+      delete process.env.XDG_STATE_HOME;
+    } else {
+      process.env.XDG_STATE_HOME = prevXdgStateHome;
+    }
     try {
       rmSync(tmpDir, { recursive: true, force: true });
     } catch {}
@@ -620,6 +634,10 @@ test("H: store does NOT use .git directory for storage", (t) => {
 
   const store = new ArtifactStore(tmpDir);
   const root = store.getStorageRoot();
+  assert.ok(
+    root.startsWith(path.join(xdgStateHome, "agy-orch")),
+    `storage root ${root} must fall back to XDG_STATE_HOME/agy-orch`,
+  );
   assert.ok(
     !root.includes(".git"),
     `storage root ${root} must NOT be under .git`,

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import {
   GitRepository,
@@ -11,8 +12,12 @@ import {
 } from "../dist/workspace/index.js";
 
 test("Workspace modules", async (t) => {
-  const fixturesDir = path.join(process.cwd(), "test/fixtures/workspace");
-  await fs.mkdir(fixturesDir, { recursive: true });
+  const fixturesDir = await fs.mkdtemp(
+    path.join(os.tmpdir(), "agy-workspace-"),
+  );
+  t.after(async () => {
+    await fs.rm(fixturesDir, { recursive: true, force: true });
+  });
 
   const repoDir = path.join(fixturesDir, "repo");
   await fs.rm(repoDir, { recursive: true, force: true });
@@ -124,8 +129,12 @@ test("Workspace modules", async (t) => {
 });
 
 test("Workspace advanced constraints", async (t) => {
-  const fixturesDir = path.join(process.cwd(), "test/fixtures/workspace_adv");
-  await fs.mkdir(fixturesDir, { recursive: true });
+  const fixturesDir = await fs.mkdtemp(
+    path.join(os.tmpdir(), "agy-workspace-adv-"),
+  );
+  t.after(async () => {
+    await fs.rm(fixturesDir, { recursive: true, force: true });
+  });
 
   const repoDir = path.join(fixturesDir, "repo");
   await fs.rm(repoDir, { recursive: true, force: true });

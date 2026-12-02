@@ -8,10 +8,11 @@ import type { ServerLimits } from "./domain/limits.js";
 import { DEFAULT_SERVER_LIMITS } from "./domain/limits.js";
 
 export type ToolSurface = "all" | "batch";
+export type TransportMode = "cli" | "acp";
 
 export const DEFAULT_MODEL = "gemini-4-neon-high";
-export const DEFAULT_SUBAGENT_MODEL = "gemini-4-argon-medium";
-export const DEFAULT_REASONING_MODEL = "gemini-4-carbon-high";
+export const DEFAULT_SUBAGENT_MODEL = "gemini-4-hydrogen-high";
+export const DEFAULT_REASONING_MODEL = "gemini-4-neon-xhigh";
 
 export interface Config {
   bin: string;
@@ -21,11 +22,14 @@ export interface Config {
   subagentModel?: string;
   fastModel?: string;
   reasoningModel?: string;
+  transport: TransportMode;
+  acpIdleTimeoutSec: number;
   maxOutputChars: number;
   maxBufferBytes: number;
   maxConcurrent: number;
   contextRotateTokens: number;
   allowFullAutonomy: boolean;
+  stateHome: string;
   storageDir?: string;
   limits: ServerLimits;
   enableFetch: boolean;
@@ -83,10 +87,22 @@ export function loadConfig(
     "AGY_MCP_ALLOWED_ROOT",
     "AGY_MCP_ENV_ROOT",
     "AGY_MCP_CACHE_ROOT",
+    "AGY_MCP_STORAGE_DIR",
   ] as const) {
     if (env[key] !== undefined && (!env[key].trim() || env[key].includes("\0")))
       throw new Error(`${key} must not be blank`);
   }
+  const transportRaw = env.AGY_MCP_TRANSPORT ?? "cli";
+  if (transportRaw !== "cli" && transportRaw !== "acp") {
+    throw new Error("AGY_MCP_TRANSPORT must be 'cli' or 'acp'");
+  }
+  const acpIdleTimeoutSec = integer(
+    env,
+    "AGY_MCP_ACP_IDLE_TIMEOUT_SEC",
+    300,
+    10,
+    3_600,
+  );
   const guardRaw = env.AGY_MCP_GUARD ?? "on";
   if (guardRaw !== "on" && guardRaw !== "off")
     throw new Error("AGY_MCP_GUARD must be 'on' or 'off'");
@@ -173,6 +189,15 @@ export function loadConfig(
     "AGY_MCP_SUBAGENT_MODEL",
   );
 
+  const rawStorageDir =
+    env.AGY_MCP_STORAGE_DIR ??
+    (env.AGY_ORCH_STORAGE_DIR && env.AGY_ORCH_STORAGE_DIR.trim()
+      ? env.AGY_ORCH_STORAGE_DIR
+      : undefined);
+  if (rawStorageDir?.includes("\0")) {
+    throw new Error("AGY_ORCH_STORAGE_DIR must not contain NUL");
+  }
+
   const config: Config = {
     bin: bin.includes("/") || bin.includes("\\") ? path.resolve(cwd, bin) : bin,
     defaultWorkspace: directory(
@@ -195,6 +220,8 @@ export function loadConfig(
       env.AGY_MCP_REASONING_MODEL ?? DEFAULT_REASONING_MODEL,
       "AGY_MCP_REASONING_MODEL",
     ),
+    transport: transportRaw,
+    acpIdleTimeoutSec,
     maxOutputChars: integer(
       env,
       "AGY_MCP_MAX_OUTPUT_CHARS",
@@ -220,10 +247,8 @@ export function loadConfig(
       1_000_000_000,
     ),
     allowFullAutonomy: full === "true",
-    storageDir:
-      env.AGY_ORCH_STORAGE_DIR && env.AGY_ORCH_STORAGE_DIR.trim()
-        ? path.resolve(cwd, env.AGY_ORCH_STORAGE_DIR)
-        : undefined,
+    stateHome,
+    storageDir: rawStorageDir ? path.resolve(cwd, rawStorageDir) : undefined,
     limits: {
       ...DEFAULT_SERVER_LIMITS,
       maxParallelism: Math.min(16, maxConcurrent),

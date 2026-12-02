@@ -40,7 +40,6 @@ import {
   resolveModel,
   canEscalateToReasoning,
   type ModelRoutingConfig,
-  DEFAULT_ROUTING,
 } from "../workers/routing-policy.js";
 import { createAntigravityWorker } from "../workers/antigravity-worker.js";
 import { buildRepairTaskSpec, findAffectedGateIds } from "./repair.js";
@@ -972,10 +971,9 @@ export class Scheduler {
 
       // Execute via worker adapter
       const childController = this.cancellation.createChild(taskId);
-      const routing = this.opts.routing ?? DEFAULT_ROUTING;
       const model = resolveModel(
         task.workerTier,
-        routing,
+        this.routing,
         task.spec.worker?.model,
       );
 
@@ -1614,8 +1612,19 @@ export class Scheduler {
               `Baseline for repair ${repairTaskSpec.id}`,
             );
 
+            const repairModel = resolveModel(repairTier, this.routing);
+            const repairTaskSpecWithModel: TaskSpecV1 = repairModel
+              ? {
+                  ...repairTaskSpec,
+                  worker: {
+                    ...repairTaskSpec.worker,
+                    model: repairModel,
+                  },
+                }
+              : repairTaskSpec;
+
             const repairReq: WorkerExecutionRequest = {
-              task: repairTaskSpec,
+              task: repairTaskSpecWithModel,
               workspace: repairWorktreePath,
               runId: this.runId,
               traceId: this.traceId,

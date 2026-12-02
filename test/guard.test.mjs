@@ -439,7 +439,7 @@ test("guardHookCommand end-to-end via sh -c enforces when AGY_ORCH_MCP_GUARD=1 a
   // run_command events abstain cleanly without enforcing command guard.
   const subagentOnlyEnv = {
     ...abstainedEnv,
-    [SUBAGENT_MODEL_ENV]: "gemini-4-argon-medium",
+    [SUBAGENT_MODEL_ENV]: "gemini-4-hydrogen-high",
   };
   const subagentOnlyCmdRes = spawnSync("sh", ["-c", shCommand], {
     input: stdinPayload,
@@ -451,19 +451,29 @@ test("guardHookCommand end-to-end via sh -c enforces when AGY_ORCH_MCP_GUARD=1 a
 });
 
 test("guard-hook enforces SessionStart systemMessage and PreToolUse subagent/swarm model overrides", () => {
-  assert.equal(resolveSubagentTier("gemini-4-argon-medium"), "pro");
+  assert.equal(resolveSubagentTier("gemini-4-hydrogen-high"), "flash");
+  assert.equal(resolveSubagentTier("gemini-4-hydrogen-medium"), "flash");
+  assert.equal(resolveSubagentTier("gemini-4-argon-medium"), "flash");
   assert.equal(resolveSubagentTier("gemini-3.8-flash-medium"), "flash");
   assert.equal(resolveSubagentTier("gemini-3.8-flash-lite"), "flash_lite");
+  assert.equal(resolveSubagentTier("gemini-3.8-flash_lite"), "flash_lite");
+  assert.equal(resolveSubagentTier("gemini-4-neon-high"), "pro");
+  assert.equal(resolveSubagentTier("gemini-4-neon-xhigh"), "pro");
+  assert.equal(resolveSubagentTier("gemini-4-carbon-high"), "pro");
   assert.match(
-    subagentSessionMessage("gemini-4-argon-medium"),
-    /gemini-4-argon-medium/,
+    subagentSessionMessage("gemini-4-hydrogen-high"),
+    /gemini-4-hydrogen-high/,
+  );
+  assert.match(
+    subagentSessionMessage("gemini-4-hydrogen-high"),
+    /Model: "flash"/,
   );
 
   const shCommand = guardHookCommand(process.execPath, hookScriptPath);
   const env = {
     ...process.env,
     [GUARD_ENV]: "1",
-    [SUBAGENT_MODEL_ENV]: "gemini-4-argon-medium",
+    [SUBAGENT_MODEL_ENV]: "gemini-4-hydrogen-high",
   };
   const runViaSh = (payload, customEnv = env) =>
     spawnSync("sh", ["-c", shCommand], {
@@ -482,7 +492,7 @@ test("guard-hook enforces SessionStart systemMessage and PreToolUse subagent/swa
   assert.equal(sessionJson.injectSteps.length, 1);
   assert.match(
     sessionJson.injectSteps[0].systemMessage.systemMessage,
-    /gemini-4-argon-medium/,
+    /gemini-4-hydrogen-high/,
   );
 
   // 2. swarm action=add without model -> overwrites model to subagentModel (including protojson-quoted args)
@@ -496,7 +506,7 @@ test("guard-hook enforces SessionStart systemMessage and PreToolUse subagent/swa
   assert.equal(swarmAddRes.status, 0);
   assert.deepEqual(JSON.parse(swarmAddRes.stdout.trim()), {
     decision: "allow",
-    overwrite: { model: "gemini-4-argon-medium" },
+    overwrite: { model: "gemini-4-hydrogen-high" },
   });
 
   // 3. swarm action=add with explicit model -> abstains
@@ -521,7 +531,7 @@ test("guard-hook enforces SessionStart systemMessage and PreToolUse subagent/swa
   assert.equal(swarmModelSwitchRes.status, 0);
   assert.equal(swarmModelSwitchRes.stdout, "");
 
-  // 5. invoke_subagent with omitted Model or "inherit" -> overwrites Model tier
+  // 5. invoke_subagent with omitted Model or "inherit" -> overwrites Model tier to "flash" for hydrogen
   for (const modelArg of [undefined, "inherit", JSON.stringify("inherit")]) {
     const subagentRes = runViaSh({
       hookEventName: "PreToolUse",
@@ -538,12 +548,29 @@ test("guard-hook enforces SessionStart systemMessage and PreToolUse subagent/swa
     assert.equal(subagentRes.status, 0);
     assert.deepEqual(JSON.parse(subagentRes.stdout.trim()), {
       decision: "allow",
-      overwrite: { Model: "pro" },
+      overwrite: { Model: "flash" },
     });
   }
 
-  // 6. invoke_subagent with flash subagentModel -> overwrites Model to "flash"
-  const flashSubagentRes = runViaSh(
+  // 6. invoke_subagent with pro-tier subagentModel (e.g. neon) -> overwrites Model to "pro"
+  const proSubagentRes = runViaSh(
+    {
+      hookEventName: "PreToolUse",
+      toolCall: {
+        name: "invoke_subagent",
+        args: { TypeName: "research", Role: "Researcher", Prompt: "Deep" },
+      },
+    },
+    { ...env, [SUBAGENT_MODEL_ENV]: "gemini-4-neon-xhigh" },
+  );
+  assert.equal(proSubagentRes.status, 0);
+  assert.deepEqual(JSON.parse(proSubagentRes.stdout.trim()), {
+    decision: "allow",
+    overwrite: { Model: "pro" },
+  });
+
+  // 7. invoke_subagent with flash-lite subagentModel -> overwrites Model to "flash_lite"
+  const flashLiteSubagentRes = runViaSh(
     {
       hookEventName: "PreToolUse",
       toolCall: {
@@ -551,12 +578,12 @@ test("guard-hook enforces SessionStart systemMessage and PreToolUse subagent/swa
         args: { TypeName: "research", Role: "Researcher", Prompt: "Quick" },
       },
     },
-    { ...env, [SUBAGENT_MODEL_ENV]: "gemini-3.8-flash-medium" },
+    { ...env, [SUBAGENT_MODEL_ENV]: "gemini-3.8-flash-lite" },
   );
-  assert.equal(flashSubagentRes.status, 0);
-  assert.deepEqual(JSON.parse(flashSubagentRes.stdout.trim()), {
+  assert.equal(flashLiteSubagentRes.status, 0);
+  assert.deepEqual(JSON.parse(flashLiteSubagentRes.stdout.trim()), {
     decision: "allow",
-    overwrite: { Model: "flash" },
+    overwrite: { Model: "flash_lite" },
   });
 
   // 7. invoke_subagent with explicit non-inherit Model or image-generator -> abstains

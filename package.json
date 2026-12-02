@@ -16,7 +16,7 @@
     "claude-code",
     "codex"
   ],
-  "packageManager": "pnpm@12.21.0",
+  "packageManager": "pnpm@12.25.1",
   "type": "module",
   "bin": {
     "agy-orch-mcp": "dist/index.js"
@@ -49,8 +49,8 @@
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "^2.4.0",
-    "@types/node": "^26.6.6",
-    "prettier": "^3.9.10",
+    "@types/node": "^26.6.11",
+    "prettier": "^3.10.1",
     "typescript": "^7.0.2"
   }
 }

@@ -1,9 +1,11 @@
 import {
   existsSync,
+  lstatSync,
+  mkdirSync,
   readdirSync,
   renameSync,
+  rmSync,
   statSync,
-  mkdirSync,
 } from "node:fs";
 import path from "node:path";
 import type { RunManifestV1 } from "../domain/ir.js";
@@ -34,17 +36,49 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
+function sweepTrashDir(trashDir: string): void {
+  if (!existsSync(trashDir)) return;
+  try {
+    const dirStat = lstatSync(trashDir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return;
+  } catch {
+    return;
+  }
+
+  let trashEntries: string[];
+  try {
+    trashEntries = readdirSync(trashDir);
+  } catch {
+    return;
+  }
+
+  for (const entry of trashEntries) {
+    const entryPath = path.join(trashDir, entry);
+    try {
+      const stat = lstatSync(entryPath);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) continue;
+      rmSync(entryPath, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup of orphaned trash directories
+    }
+  }
+}
+
 export function enforceRetentionAndRecovery(
   store: ArtifactStore,
   policy: RetentionPolicy = DEFAULT_RETENTION_POLICY,
 ): RetentionResult {
   const root = store.getStorageRoot();
   const runsDir = path.join(root, "runs");
+  const trashDir = path.join(root, "trash");
+
+  // Always sweep orphaned trash directories left behind by any earlier crash
+  sweepTrashDir(trashDir);
+
   if (!existsSync(runsDir)) {
     return { sweptRuns: 0, deletedRuns: [], interruptedRecovered: [] };
   }
 
-  const trashDir = path.join(root, "trash");
   if (!existsSync(trashDir)) {
     mkdirSync(trashDir, { recursive: true, mode: 0o700 });
   }
@@ -130,6 +164,12 @@ export function enforceRetentionAndRecovery(
         deletedRuns.push(run.runId);
       } catch {
         // Ignore deletion failure
+        continue;
+      }
+      try {
+        rmSync(trashDest, { recursive: true, force: true });
+      } catch {
+        // Best-effort delete; next sweep will retry any leftover trash entry
       }
     }
   }

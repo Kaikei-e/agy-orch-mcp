@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -15,7 +16,11 @@ import { test } from "node:test";
 import {
   isolatedEnv,
   pruneEnvRoots,
+  pruneSandboxEnvRoot,
   removeIsolatedEnv,
+  resolveSandboxTempBase,
+  sandboxSafeRoots,
+  sandboxTempBasePath,
 } from "../dist/isolation.js";
 
 test("isolatedEnv off mode returns empty object and creates no directories", (t) => {
@@ -304,4 +309,187 @@ test("pruneEnvRoots applies separate TTLs for conversations and pending dirs, sw
   assert.equal(existsSync(freshConv), true, "fresh conversation must be kept");
   assert.equal(existsSync(trashLeftover), false, ".trash-x must be removed");
   assert.equal(existsSync(dotOther), true, ".other must be left alone");
+});
+
+test("resolveSandboxTempBase creates 0700 per-user dirs and rejects symlinks, files, and wrong uid", (t) => {
+  const temp = mkdtempSync(path.join(os.tmpdir(), "agy-iso-sbx-base-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+
+  const tmpRoot = path.join(temp, "tmp-good");
+  mkdirSync(tmpRoot, { recursive: true });
+
+  const paths = resolveSandboxTempBase(tmpRoot);
+  assert.equal(paths.base, sandboxTempBasePath(tmpRoot));
+  assert.equal(paths.envRoot, path.join(paths.base, "env"));
+  assert.equal(paths.cacheRoot, path.join(paths.base, "cache"));
+  assert.equal(statSync(paths.base).isDirectory(), true);
+  assert.equal(statSync(paths.envRoot).isDirectory(), true);
+  assert.equal(statSync(paths.cacheRoot).isDirectory(), true);
+
+  if (typeof process.getuid === "function") {
+    assert.equal(statSync(paths.base).mode & 0o777, 0o700);
+    assert.equal(statSync(paths.envRoot).mode & 0o777, 0o700);
+    assert.equal(statSync(paths.cacheRoot).mode & 0o777, 0o700);
+
+    // Loose permissions on an owned dir get tightened back to 0700
+    chmodSync(paths.base, 0o755);
+    resolveSandboxTempBase(tmpRoot);
+    assert.equal(statSync(paths.base).mode & 0o777, 0o700);
+  }
+
+  // Symlink at base must fail closed
+  const tmpSymlink = path.join(temp, "tmp-symlink");
+  const decoy = path.join(temp, "decoy");
+  mkdirSync(tmpSymlink, { recursive: true });
+  mkdirSync(decoy, { recursive: true });
+  symlinkSync(decoy, sandboxTempBasePath(tmpSymlink), "dir");
+  assert.throws(
+    () => resolveSandboxTempBase(tmpSymlink),
+    /not a regular directory/i,
+  );
+
+  // Regular file at base must fail closed
+  const tmpFile = path.join(temp, "tmp-file");
+  mkdirSync(tmpFile, { recursive: true });
+  writeFileSync(sandboxTempBasePath(tmpFile), "not a dir");
+  assert.throws(
+    () => resolveSandboxTempBase(tmpFile),
+    /not a regular directory/i,
+  );
+
+  // Symlink at env subdir must fail closed
+  const tmpEnvLink = path.join(temp, "tmp-env-link");
+  mkdirSync(sandboxTempBasePath(tmpEnvLink), { recursive: true, mode: 0o700 });
+  symlinkSync(decoy, path.join(sandboxTempBasePath(tmpEnvLink), "env"), "dir");
+  assert.throws(
+    () => resolveSandboxTempBase(tmpEnvLink),
+    /not a regular directory/i,
+  );
+
+  // Mismatched uid must fail closed on POSIX
+  if (typeof process.getuid === "function") {
+    const actualUid = process.getuid();
+    const tmpUid = path.join(temp, "tmp-uid");
+    mkdirSync(sandboxTempBasePath(tmpUid), { recursive: true, mode: 0o700 });
+    t.mock.method(process, "getuid", () => actualUid + 1);
+    // Point base path to the directory created under actualUid (whose uid !== actualUid + 1)
+    mkdirSync(path.join(tmpUid, `agy-orch-${actualUid + 1}`), {
+      recursive: true,
+      mode: 0o700,
+    });
+    assert.throws(() => resolveSandboxTempBase(tmpUid), /owned by uid/i);
+  }
+});
+
+test("sandboxSafeRoots keeps tmpdir/workspace roots and redirects outside or symlink-escaping roots", (t) => {
+  const temp = mkdtempSync(path.join(os.tmpdir(), "agy-iso-sbx-roots-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+
+  const fakeTmp = path.join(temp, "fake-tmp");
+  const fakeWorkspace = path.join(temp, "fake-workspace");
+  const outsideState = path.join(temp, "outside-state");
+  const prefixCollisionTmp = path.join(temp, "fake-tmp-other");
+  mkdirSync(fakeTmp, { recursive: true });
+  mkdirSync(fakeWorkspace, { recursive: true });
+  mkdirSync(outsideState, { recursive: true });
+  mkdirSync(prefixCollisionTmp, { recursive: true });
+
+  // Inside tmpRoot -> preserved
+  const inTmp = sandboxSafeRoots(
+    path.join(fakeTmp, "env"),
+    path.join(fakeTmp, "cache"),
+    fakeWorkspace,
+    fakeTmp,
+  );
+  assert.equal(inTmp.redirected, false);
+  assert.equal(inTmp.envRoot, path.join(fakeTmp, "env"));
+  assert.equal(inTmp.cacheRoot, path.join(fakeTmp, "cache"));
+
+  // Inside workspace -> preserved
+  const inWs = sandboxSafeRoots(
+    path.join(fakeWorkspace, ".agy-env"),
+    path.join(fakeWorkspace, ".agy-cache"),
+    fakeWorkspace,
+    fakeTmp,
+  );
+  assert.equal(inWs.redirected, false);
+
+  // Outside both -> redirected to secure per-user sandbox temp base
+  const outside = sandboxSafeRoots(
+    path.join(outsideState, "env"),
+    path.join(outsideState, "cache"),
+    fakeWorkspace,
+    fakeTmp,
+  );
+  assert.equal(outside.redirected, true);
+  assert.equal(outside.envRoot, path.join(sandboxTempBasePath(fakeTmp), "env"));
+  assert.equal(
+    outside.cacheRoot,
+    path.join(sandboxTempBasePath(fakeTmp), "cache"),
+  );
+
+  // Sibling prefix collision (fake-tmp-other) is NOT inside fake-tmp -> redirected
+  const collision = sandboxSafeRoots(
+    path.join(prefixCollisionTmp, "env"),
+    path.join(fakeTmp, "cache"),
+    fakeWorkspace,
+    fakeTmp,
+  );
+  assert.equal(collision.redirected, true);
+  assert.equal(
+    collision.envRoot,
+    path.join(sandboxTempBasePath(fakeTmp), "env"),
+  );
+  assert.equal(collision.cacheRoot, path.join(fakeTmp, "cache"));
+
+  // Symlink inside tmpRoot escaping outside -> redirected
+  const escapingLink = path.join(fakeTmp, "escape");
+  symlinkSync(outsideState, escapingLink, "dir");
+  const escaped = sandboxSafeRoots(
+    path.join(escapingLink, "env"),
+    path.join(fakeTmp, "cache"),
+    fakeWorkspace,
+    fakeTmp,
+  );
+  assert.equal(escaped.redirected, true);
+  assert.equal(escaped.envRoot, path.join(sandboxTempBasePath(fakeTmp), "env"));
+});
+
+test("pruneSandboxEnvRoot skips missing dirs without creating them, prunes stale entries, and refuses symlinks", async (t) => {
+  const temp = mkdtempSync(path.join(os.tmpdir(), "agy-iso-sbx-prune-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+
+  const emptyTmp = path.join(temp, "empty-tmp");
+  mkdirSync(emptyTmp, { recursive: true });
+  await pruneSandboxEnvRoot({ maxAgeMs: 3600_000 }, emptyTmp);
+  assert.equal(existsSync(sandboxTempBasePath(emptyTmp)), false);
+
+  const activeTmp = path.join(temp, "active-tmp");
+  mkdirSync(activeTmp, { recursive: true });
+  const { envRoot } = resolveSandboxTempBase(activeTmp);
+  const stale = path.join(envRoot, "stale-sbx-conv");
+  const fresh = path.join(envRoot, "fresh-sbx-conv");
+  mkdirSync(stale, { recursive: true });
+  mkdirSync(fresh, { recursive: true });
+  const old = new Date(Date.now() - 48 * 3600_000);
+  utimesSync(stale, old, old);
+
+  await pruneSandboxEnvRoot({ maxAgeMs: 24 * 3600_000 }, activeTmp);
+  assert.equal(existsSync(stale), false);
+  assert.equal(existsSync(fresh), true);
+
+  // Symlink tampering must throw without touching target
+  const linkTmp = path.join(temp, "link-tmp");
+  const victim = path.join(temp, "victim");
+  const victimChild = path.join(victim, "env", "keep-me");
+  mkdirSync(linkTmp, { recursive: true });
+  mkdirSync(victimChild, { recursive: true });
+  utimesSync(victimChild, old, old);
+  symlinkSync(victim, sandboxTempBasePath(linkTmp), "dir");
+
+  await assert.rejects(
+    () => pruneSandboxEnvRoot({ maxAgeMs: 24 * 3600_000 }, linkTmp),
+    /not a regular directory/i,
+  );
+  assert.equal(existsSync(victimChild), true);
 });

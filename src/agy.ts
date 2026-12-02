@@ -16,9 +16,15 @@ import {
   type GuardStatus,
 } from "./guard.js";
 import { HANDOFF_JSON_SCHEMA, parseHandoff } from "./handoff-schema.js";
-import { isolatedEnv, removeIsolatedEnv } from "./isolation.js";
+import {
+  isolatedEnv,
+  removeIsolatedEnv,
+  sandboxSafeRoots,
+} from "./isolation.js";
 import { loadPermissionRules, preflightWarnings } from "./preflight.js";
 import { ProcessRunner } from "./process.js";
+import { auditPermissions } from "./settings-audit.js";
+import { AcpPool, requiresCliFallback, runAgyViaAcp } from "./acp/index.js";
 import type { ArtifactStore } from "./artifacts/store.js";
 import type { RunResult } from "./run-result.js";
 import { StreamLedger } from "./stream.js";
@@ -30,8 +36,8 @@ export interface RunOptions {
   prompt: string;
   workspace: string;
   model?: string;
-  mode?: "plan" | "accept-edits";
-  effort?: "low" | "medium" | "high";
+  mode?: "plan" | "accept-edits" | "auto";
+  effort?: "low" | "medium" | "high" | "xhigh" | "max";
   autonomy?: "safe" | "sandbox" | "full";
   timeoutSec?: number;
   conversationId?: string;
@@ -257,6 +263,7 @@ export async function runAgy(
   options: RunOptions,
   config: Config,
   runner: ProcessRunner,
+  acpPool?: AcpPool,
 ): Promise<RunResult> {
   if (options.autonomy === "full" && !config.allowFullAutonomy) {
     return {
@@ -267,6 +274,32 @@ export async function runAgy(
       error:
         "full autonomy requires AGY_MCP_ALLOW_FULL_AUTONOMY=true in the server environment",
     };
+  }
+  if (config.transport === "acp" && !requiresCliFallback(options).fallback) {
+    // agy acp has no --settings flag, so non-full turns rely on the PreToolUse
+    // guard hook to enforce FIXED_DENY_RULES. Fall back to -p CLI when the hook
+    // is missing/outdated or when guard is off with high-risk allow rules.
+    const needsCliForFixedDeny =
+      options.autonomy !== "full" &&
+      ((config.guard && checkGuardOnce() !== "installed") ||
+        (!config.guard &&
+          auditPermissions({ permissions: loadPermissionRules() }).some(
+            (finding) => finding.severity === "high",
+          )));
+    if (!needsCliForFixedDeny) {
+      if (acpPool) {
+        return runAgyViaAcp(options, config, acpPool);
+      }
+      const localPool = new AcpPool({
+        maxConcurrent: config.maxConcurrent,
+        idleTimeoutMs: config.acpIdleTimeoutSec * 1_000,
+      });
+      try {
+        return await runAgyViaAcp(options, config, localPool);
+      } finally {
+        await localPool.close();
+      }
+    }
   }
   const resolvedOptions: RunOptions = {
     ...options,
@@ -291,16 +324,30 @@ export async function runAgy(
     }
   }
 
+  let effectiveEnvRoot = config.envRoot;
+  let effectiveCacheRoot = config.cacheRoot;
   let pendingRoot: string | undefined;
   let runRoot: string | undefined;
   if (config.envIsolation !== "off") {
     if (
+      resolvedOptions.autonomy === "sandbox" ||
+      resolvedOptions.mode === "auto"
+    ) {
+      const safeRoots = sandboxSafeRoots(
+        config.envRoot,
+        config.cacheRoot,
+        resolvedOptions.workspace,
+      );
+      effectiveEnvRoot = safeRoots.envRoot;
+      effectiveCacheRoot = safeRoots.cacheRoot;
+    }
+    if (
       resolvedOptions.conversationId &&
       isSafePathSegment(resolvedOptions.conversationId)
     ) {
-      runRoot = path.join(config.envRoot, resolvedOptions.conversationId);
+      runRoot = path.join(effectiveEnvRoot, resolvedOptions.conversationId);
     } else {
-      pendingRoot = path.join(config.envRoot, `pending-${randomUUID()}`);
+      pendingRoot = path.join(effectiveEnvRoot, `pending-${randomUUID()}`);
       runRoot = pendingRoot;
     }
   }
@@ -333,7 +380,7 @@ export async function runAgy(
   try {
     const runnerEnv: Record<string, string> = {
       ...(config.envIsolation !== "off" && runRoot
-        ? isolatedEnv(config.envIsolation, runRoot, config.cacheRoot)
+        ? isolatedEnv(config.envIsolation, runRoot, effectiveCacheRoot)
         : {}),
       ...(resolvedOptions.autonomy !== "full" && config.guard
         ? { [GUARD_ENV]: "1" }
@@ -414,7 +461,7 @@ export async function runAgy(
       parsed.conversationId &&
       isSafePathSegment(parsed.conversationId)
     ) {
-      const targetRoot = path.join(config.envRoot, parsed.conversationId);
+      const targetRoot = path.join(effectiveEnvRoot, parsed.conversationId);
       if (existsSync(targetRoot)) {
         await removeIsolatedEnv(pendingRoot);
         finalEnvRoot = targetRoot;
@@ -466,10 +513,21 @@ export async function runAgy(
     : (processResult.error ?? parsed.error);
 
   if (!processResult.failure && !isTimeout) {
-    if (!parsed.parsed)
-      error ??=
-        "agy did not return a recognized result envelope. Check authentication, workspace trust, and CLI version.";
-    else if (status === "SUCCESS" && parsed.deniedActions?.length) {
+    if (!parsed.parsed) {
+      if (
+        /conversation\s+"[^"]+"\s+not\s+found/i.test(processResult.stderr) ||
+        /session\s+not\s+found/i.test(processResult.stderr)
+      ) {
+        status = "CONVERSATION_NOT_FOUND";
+        const idHint = resolvedOptions.conversationId
+          ? ` "${resolvedOptions.conversationId}"`
+          : "";
+        error ??= `Conversation${idHint} was not found by agy. Start a fresh antigravity_run instead of continuing this conversation_id.`;
+      } else {
+        error ??=
+          "agy did not return a recognized result envelope. Check authentication, workspace trust, and CLI version.";
+      }
+    } else if (status === "SUCCESS" && parsed.deniedActions?.length) {
       status = "PERMISSION_DENIED";
       error ??= deniedGuidance(deniedCommands);
     } else if (status === "SUCCESS" && !parsed.response.trim()) {

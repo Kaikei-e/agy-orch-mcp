@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -98,6 +107,99 @@ test("enforceRetentionAndRecovery cleans up old runs exceeding maxRuns", (t) => 
 
   assert.equal(result.deletedRuns.length, 3);
   assert.equal(result.sweptRuns, 5);
+  for (const deletedId of result.deletedRuns) {
+    assert.equal(
+      existsSync(store.getRunDir(deletedId)),
+      false,
+      `Deleted run ${deletedId} must be removed from runs/`,
+    );
+  }
+  const trashDir = path.join(store.getStorageRoot(), "trash");
+  assert.deepEqual(
+    readdirSync(trashDir),
+    [],
+    "Expired runs must be removed from disk and must not accumulate in trash/",
+  );
+});
+
+test("enforceRetentionAndRecovery deletes age-expired runs from disk without leaking in trash/", (t) => {
+  const { store, tmpDir } = setupStore(t);
+
+  const oldRun = store.initRun("expired-age-run", tmpDir);
+  oldRun.status = "succeeded";
+  oldRun.created_at = new Date(Date.now() - 10_000).toISOString();
+  store.saveManifest(oldRun);
+
+  const freshRun = store.initRun("fresh-run", tmpDir);
+  freshRun.status = "succeeded";
+  store.saveManifest(freshRun);
+
+  const result = enforceRetentionAndRecovery(store, {
+    maxRuns: 100,
+    maxAgeMs: 1_000,
+  });
+
+  assert.deepEqual(result.deletedRuns, ["expired-age-run"]);
+  assert.equal(existsSync(store.getRunDir("expired-age-run")), false);
+  assert.equal(existsSync(store.getRunDir("fresh-run")), true);
+  const trashDir = path.join(store.getStorageRoot(), "trash");
+  assert.deepEqual(
+    readdirSync(trashDir),
+    [],
+    "Age-expired runs must not remain in trash/",
+  );
+});
+
+test("enforceRetentionAndRecovery sweeps leftover trash directories while skipping symlinks", (t) => {
+  const { store, tmpDir } = setupStore(t);
+  const trashDir = path.join(store.getStorageRoot(), "trash");
+  const orphanDir = path.join(trashDir, "orphaned-run-12345");
+  mkdirSync(orphanDir, { recursive: true });
+  writeFileSync(path.join(orphanDir, "manifest.json"), "{}");
+
+  // External target directory linked from trash/ must NEVER be deleted or followed
+  const externalDir = path.join(tmpDir, "external-keep");
+  mkdirSync(externalDir, { recursive: true });
+  const keepFile = path.join(externalDir, "keep.txt");
+  writeFileSync(keepFile, "precious");
+  const trashSymlink = path.join(trashDir, "symlink-dir");
+  symlinkSync(externalDir, trashSymlink, "dir");
+
+  // Sweep even before runs/ directory exists
+  enforceRetentionAndRecovery(store);
+
+  assert.equal(
+    existsSync(orphanDir),
+    false,
+    "Leftover trash directory must be removed even when runs/ does not exist",
+  );
+  assert.equal(
+    existsSync(keepFile),
+    true,
+    "Symlink target outside trash/ must remain untouched",
+  );
+  assert.equal(
+    lstatSync(trashSymlink).isSymbolicLink(),
+    true,
+    "Symlink inside trash/ must be skipped",
+  );
+
+  // Also verify sweeping works when runs/ exists
+  const orphanDir2 = path.join(trashDir, "orphaned-run-67890");
+  mkdirSync(orphanDir2, { recursive: true });
+  writeFileSync(path.join(orphanDir2, "stdout.log"), "leaked");
+  const activeRun = store.initRun("active-run", tmpDir);
+  activeRun.status = "succeeded";
+  store.saveManifest(activeRun);
+
+  enforceRetentionAndRecovery(store);
+
+  assert.equal(
+    existsSync(orphanDir2),
+    false,
+    "Leftover trash directory must be swept during normal retention sweep",
+  );
+  assert.equal(existsSync(keepFile), true);
 });
 
 test("enforceRetentionAndRecovery protects pinned runs from deletion", (t) => {

@@ -13,9 +13,13 @@ test("loadConfig provides safe defaults with batch disabled and all tool surface
   assert.equal(config.enableFetch, false);
   assert.equal(config.toolSurface, "all");
   assert.equal(config.defaultModel, "gemini-4-neon-high");
-  assert.equal(config.subagentModel, "gemini-4-argon-medium");
-  assert.equal(config.fastModel, "gemini-4-argon-medium");
-  assert.equal(config.reasoningModel, "gemini-4-carbon-high");
+  assert.equal(config.subagentModel, "gemini-4-hydrogen-high");
+  assert.equal(config.fastModel, "gemini-4-hydrogen-high");
+  assert.equal(config.reasoningModel, "gemini-4-neon-xhigh");
+  assert.equal(config.transport, "cli");
+  assert.equal(config.acpIdleTimeoutSec, 300);
+  assert.equal(config.stateHome, path.join(os.homedir(), ".local", "state"));
+  assert.equal(config.storageDir, undefined);
   assert.equal(config.allowFullAutonomy, false);
   assert.equal(config.maxConcurrent, 8);
   assert.equal(config.limits.maxParallelism, 8);
@@ -72,12 +76,12 @@ test("loadConfig validates and populates subagentModel, fastModel, and reasoning
 
   const config = loadConfig({
     AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
-    AGY_MCP_SUBAGENT_MODEL: "gemini-4-argon-medium",
+    AGY_MCP_SUBAGENT_MODEL: "gemini-4-hydrogen-medium",
     AGY_MCP_FAST_MODEL: "gemini-2.5-flash",
     AGY_MCP_REASONING_MODEL: "gemini-2.5-pro",
   });
 
-  assert.equal(config.subagentModel, "gemini-4-argon-medium");
+  assert.equal(config.subagentModel, "gemini-4-hydrogen-medium");
   assert.equal(config.fastModel, "gemini-2.5-flash");
   assert.equal(config.reasoningModel, "gemini-2.5-pro");
 });
@@ -334,4 +338,92 @@ test("loadConfig rejects AGY_MCP_CACHE_ROOT equal to or inside AGY_MCP_ENV_ROOT"
     AGY_MCP_CACHE_ROOT: "/tmp/test-env/..cache",
   });
   assert.equal(dotDotSibling.cacheRoot, path.resolve("/tmp/test-env/..cache"));
+});
+
+test("loadConfig validates AGY_MCP_TRANSPORT and AGY_MCP_ACP_IDLE_TIMEOUT_SEC", () => {
+  const cliCfg = loadConfig({
+    AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+    AGY_MCP_TRANSPORT: "cli",
+    AGY_MCP_ACP_IDLE_TIMEOUT_SEC: "10",
+  });
+  assert.equal(cliCfg.transport, "cli");
+  assert.equal(cliCfg.acpIdleTimeoutSec, 10);
+
+  const acpCfg = loadConfig({
+    AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+    AGY_MCP_TRANSPORT: "acp",
+    AGY_MCP_ACP_IDLE_TIMEOUT_SEC: "3600",
+  });
+  assert.equal(acpCfg.transport, "acp");
+  assert.equal(acpCfg.acpIdleTimeoutSec, 3600);
+
+  for (const badTransport of ["", "stdio", "ACP", "http"]) {
+    assert.throws(
+      () =>
+        loadConfig({
+          AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+          AGY_MCP_TRANSPORT: badTransport,
+        }),
+      /AGY_MCP_TRANSPORT must be 'cli' or 'acp'/,
+    );
+  }
+
+  for (const badIdle of ["", "9", "3601", "0", "-5", "10.5", "NaN", " 300"]) {
+    assert.throws(
+      () =>
+        loadConfig({
+          AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+          AGY_MCP_ACP_IDLE_TIMEOUT_SEC: badIdle,
+        }),
+      /AGY_MCP_ACP_IDLE_TIMEOUT_SEC must be an integer between 10 and 3600/,
+    );
+  }
+});
+
+test("loadConfig resolves stateHome and AGY_MCP_STORAGE_DIR with AGY_ORCH_STORAGE_DIR fallback", () => {
+  const none = loadConfig({
+    AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+    XDG_STATE_HOME: "/tmp/my-xdg-state",
+  });
+  assert.equal(none.stateHome, path.resolve("/tmp/my-xdg-state"));
+  assert.equal(none.storageDir, undefined);
+
+  const legacyOnly = loadConfig({
+    AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+    AGY_ORCH_STORAGE_DIR: "/tmp/legacy-storage",
+  });
+  assert.equal(legacyOnly.storageDir, path.resolve("/tmp/legacy-storage"));
+
+  const modernOnly = loadConfig({
+    AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+    AGY_MCP_STORAGE_DIR: "/tmp/modern-storage",
+  });
+  assert.equal(modernOnly.storageDir, path.resolve("/tmp/modern-storage"));
+
+  const both = loadConfig({
+    AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+    AGY_MCP_STORAGE_DIR: "/tmp/modern-storage",
+    AGY_ORCH_STORAGE_DIR: "/tmp/legacy-storage",
+  });
+  assert.equal(both.storageDir, path.resolve("/tmp/modern-storage"));
+
+  for (const badStorage of ["", "   ", "bad\0path"]) {
+    assert.throws(
+      () =>
+        loadConfig({
+          AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+          AGY_MCP_STORAGE_DIR: badStorage,
+        }),
+      /AGY_MCP_STORAGE_DIR must not be blank/,
+    );
+  }
+
+  assert.throws(
+    () =>
+      loadConfig({
+        AGY_MCP_DEFAULT_WORKSPACE: process.cwd(),
+        AGY_ORCH_STORAGE_DIR: "bad\0path",
+      }),
+    /AGY_ORCH_STORAGE_DIR/,
+  );
 });

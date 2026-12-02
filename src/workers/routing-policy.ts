@@ -23,9 +23,11 @@ export interface RoutingContext {
   isSemanticFailureExplicit?: boolean;
 }
 
+export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
+
 export interface ModelResolutionResult {
   model?: string;
-  effort?: "low" | "medium" | "high";
+  effort?: EffortLevel;
   isExplicit: boolean;
   limitationNotice?: string;
 }
@@ -209,8 +211,8 @@ const EFFORT_SUFFIX_RE = /-(low|medium|high|xhigh|max)$/i;
 
 function resolveEffortForModel(
   model: string | undefined,
-  tierEffort: "low" | "medium" | "high",
-): "low" | "medium" | "high" | undefined {
+  tierEffort: EffortLevel,
+): EffortLevel | undefined {
   if (model && EFFORT_SUFFIX_RE.test(model)) {
     return undefined;
   }
@@ -226,8 +228,7 @@ export function resolveWorkerModel(
   config: BridgeConfig | Config,
   explicitTaskModel?: string,
 ): ModelResolutionResult {
-  const tierEffort: "low" | "medium" | "high" =
-    tier === "reasoning" ? "high" : "low";
+  const tierEffort: EffortLevel = tier === "reasoning" ? "high" : "low";
 
   if (explicitTaskModel && explicitTaskModel.trim()) {
     const model = explicitTaskModel.trim();

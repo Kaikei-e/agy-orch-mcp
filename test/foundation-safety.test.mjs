@@ -18,6 +18,42 @@ import {
 } from "../dist/workspace/index.js";
 import { GateRunner } from "../dist/gates/index.js";
 
+function isPidTerminated(pid) {
+  try {
+    process.kill(pid, 0);
+  } catch (err) {
+    if (err && err.code === "ESRCH") return true;
+    throw err;
+  }
+  if (process.platform === "linux") {
+    try {
+      const stat = fsSync.readFileSync(`/proc/${pid}/stat`, "utf8");
+      const rparen = stat.lastIndexOf(")");
+      if (rparen !== -1) {
+        const state = stat
+          .slice(rparen + 1)
+          .trim()
+          .split(/\s+/)[0];
+        if (state === "Z" || state === "X" || state === "x") {
+          return true;
+        }
+      }
+    } catch (err) {
+      if (err && err.code === "ENOENT") return true;
+    }
+  }
+  return false;
+}
+
+async function waitForPidTermination(pid, timeoutMs = 1000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() <= deadline) {
+    if (isPidTerminated(pid)) return true;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  return isPidTerminated(pid);
+}
+
 test("Finding 1: trimStringToTokenBudget executes safely in ESM without ReferenceError", () => {
   const longText =
     "Hello world! This is a test of the token budgeting system. ".repeat(20);
@@ -558,19 +594,14 @@ test("Final 1: GateRunner abort signal handles pre-abort zero-spawn and running 
     );
     assert.equal(runRes.failure, "CANCELED");
 
-    // Give kernel a brief moment to finish reaping process group
-    await new Promise((r) => setTimeout(r, 100));
-
-    // Verify grandchild is terminated
-    let grandchildAlive = true;
-    try {
-      process.kill(grandchildPid, 0);
-    } catch (e) {
-      if (e.code === "ESRCH") grandchildAlive = false;
-    }
+    // Verify grandchild is terminated (polling up to 1000ms and treating Linux zombie state Z as terminated)
+    const grandchildTerminated = await waitForPidTermination(
+      grandchildPid,
+      1000,
+    );
     assert.equal(
-      grandchildAlive,
-      false,
+      grandchildTerminated,
+      true,
       "Grandchild process must be terminated after abort",
     );
   } finally {

@@ -815,7 +815,7 @@ export type SubagentTier = "flash_lite" | "flash" | "pro";
 
 export function resolveSubagentTier(subagentModel: string): SubagentTier {
   if (/flash[-_]lite/i.test(subagentModel)) return "flash_lite";
-  if (/flash/i.test(subagentModel)) return "flash";
+  if (/(?:flash|hydrogen|argon)/i.test(subagentModel)) return "flash";
   return "pro";
 }
 

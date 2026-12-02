@@ -4,7 +4,7 @@ import {
   type ServerContext,
 } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import {
   MAX_TURN_SECONDS,
@@ -14,7 +14,12 @@ import {
 } from "./agy.js";
 import type { RunResult } from "./run-result.js";
 import { DEFAULT_MODEL, resolveWorkspace, type Config } from "./config.js";
-import { pruneEnvRoots } from "./isolation.js";
+import {
+  pruneEnvRoots,
+  pruneSandboxEnvRoot,
+  sandboxTempBasePath,
+} from "./isolation.js";
+import { AcpPool, pruneOrphanAcpTempDirs } from "./acp/index.js";
 import { ProcessRunner } from "./process.js";
 import { toToolResult } from "./result.js";
 import { TaskRegistry, installTasksExtension, runToolOrTask } from "./tasks.js";
@@ -63,12 +68,12 @@ const commonInput = {
       `Model slug from antigravity_models. Omit to use server default (AGY_MCP_DEFAULT_MODEL, default ${DEFAULT_MODEL}).`,
     ),
   mode: z
-    .enum(["plan", "accept-edits"])
+    .enum(["plan", "accept-edits", "auto"])
     .default("plan")
     .describe(
-      "plan requests planning; accept-edits permits edits. Neither is an OS sandbox.",
+      "plan requests planning; accept-edits permits edits; auto uses agy's sandboxed auto-execution mode. mode is an intent signal, not an OS security boundary on its own.",
     ),
-  effort: z.enum(["low", "medium", "high"]).optional(),
+  effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
   autonomy: z
     .enum(["safe", "sandbox", "full"])
     .default("safe")
@@ -151,11 +156,23 @@ function createProgressHeartbeat(
   return { notify, stop };
 }
 
-export function createServer(config: Config, runner: ProcessRunner): McpServer {
+export function createServer(
+  config: Config,
+  runner: ProcessRunner,
+  acpPool?: AcpPool,
+): McpServer {
   const server = new McpServer(
     { name: "agy-orch-mcp", version },
     { instructions: policy },
   );
+  const ownedAcpPool =
+    !acpPool && config.transport === "acp"
+      ? new AcpPool({
+          maxConcurrent: config.maxConcurrent,
+          idleTimeoutMs: config.acpIdleTimeoutSec * 1_000,
+        })
+      : undefined;
+  const effectiveAcpPool = acpPool ?? ownedAcpPool;
 
   const taskRegistry = config.tasks ? new TaskRegistry() : undefined;
   const tasksEnabled = taskRegistry
@@ -174,6 +191,15 @@ export function createServer(config: Config, runner: ProcessRunner): McpServer {
     void pruneEnvRoots(config.envRoot, { maxAgeMs: envMaxAgeMs }).catch(
       () => {},
     );
+    const sandboxEnvDir = path.join(sandboxTempBasePath(), "env");
+    if (path.resolve(config.envRoot) !== path.resolve(sandboxEnvDir)) {
+      void pruneSandboxEnvRoot({ maxAgeMs: envMaxAgeMs }).catch(() => {});
+    }
+    try {
+      pruneOrphanAcpTempDirs();
+    } catch {
+      // Best-effort orphan ACP temp cleanup.
+    }
   };
   runEnvPrune();
   const envPruneInterval = setInterval(runEnvPrune, 3_600_000);
@@ -181,12 +207,23 @@ export function createServer(config: Config, runner: ProcessRunner): McpServer {
   const prevOnClose = server.server.onclose;
   server.server.onclose = () => {
     clearInterval(envPruneInterval);
+    void ownedAcpPool?.close().catch(() => {});
     prevOnClose?.();
   };
 
+  const effectiveStorageDir =
+    config.storageDir ??
+    path.join(
+      config.stateHome,
+      "agy-orch",
+      createHash("md5")
+        .update(config.defaultWorkspace)
+        .digest("hex")
+        .substring(0, 8),
+    );
   const store = new ArtifactStore(
     config.defaultWorkspace,
-    config.storageDir,
+    effectiveStorageDir,
     config.limits,
   );
   try {
@@ -277,7 +314,7 @@ export function createServer(config: Config, runner: ProcessRunner): McpServer {
           onProgress(`Queued for an agy slot (position ${position})`),
         store,
       };
-      const result = await runAgy(options, config, runner);
+      const result = await runAgy(options, config, runner, effectiveAcpPool);
       result.context = trackContext(result);
       const bounded = toToolResult(result, config.maxOutputChars);
       const shown = (
@@ -476,6 +513,7 @@ export function createServer(config: Config, runner: ProcessRunner): McpServer {
               store,
               config,
               runner,
+              acpPool: effectiveAcpPool,
               signal,
             });
           } finally {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -51,13 +52,17 @@ test("CLI --help includes guard flags and new environment variables", (t) => {
   );
   assert.match(
     res.stdout,
-    /AGY_MCP_SUBAGENT_MODEL \(default gemini-4-argon-medium\)/,
+    /AGY_MCP_SUBAGENT_MODEL \(default gemini-4-hydrogen-high\)/,
   );
   assert.match(res.stdout, /AGY_MCP_FAST_MODEL/);
   assert.match(
     res.stdout,
-    /AGY_MCP_REASONING_MODEL \(default gemini-4-carbon-high\)/,
+    /AGY_MCP_REASONING_MODEL \(default gemini-4-neon-xhigh\)/,
   );
+  assert.match(res.stdout, /AGY_MCP_TRANSPORT \(default cli: cli\|acp\)/);
+  assert.match(res.stdout, /AGY_MCP_ACP_IDLE_TIMEOUT_SEC/);
+  assert.match(res.stdout, /AGY_MCP_STORAGE_DIR/);
+  assert.match(res.stdout, /AGY_ORCH_STORAGE_DIR/);
   assert.match(res.stdout, /AGY_MCP_GUARD/);
   assert.match(res.stdout, /AGY_MCP_ENV_ISOLATION/);
   assert.match(res.stdout, /AGY_MCP_ENV_ROOT/);
@@ -241,13 +246,83 @@ test("CLI --doctor reports guard status (missing, outdated, installed) and permi
   );
   const cleanDoc = runCli(["--doctor"], tempHome);
   assert.equal(cleanDoc.status, 0);
+  assert.match(cleanDoc.stdout, /Transport:\s*cli/);
+  assert.match(cleanDoc.stdout, /ACP transport:\s*unavailable/);
   assert.match(cleanDoc.stdout, /Default model:\s*gemini-4-neon-high/);
-  assert.match(cleanDoc.stdout, /Subagent model:\s*gemini-4-argon-medium/);
-  assert.match(cleanDoc.stdout, /Fast worker model:\s*gemini-4-argon-medium/);
+  assert.match(cleanDoc.stdout, /Subagent model:\s*gemini-4-hydrogen-high/);
+  assert.match(cleanDoc.stdout, /Fast worker model:\s*gemini-4-hydrogen-high/);
   assert.match(
     cleanDoc.stdout,
-    /Reasoning worker model:\s*gemini-4-carbon-high/,
+    /Reasoning worker model:\s*gemini-4-neon-xhigh/,
   );
   assert.match(cleanDoc.stdout, /Guard hook:\s*installed/i);
   assert.match(cleanDoc.stdout, /0 high.*0 medium.*0 low/i);
+  assert.match(
+    cleanDoc.stdout,
+    /Conversation hygiene:.*>500 saved conversations.*agy conversations clean.*agy conversations compact/,
+  );
+});
+
+test("CLI --doctor probes agy acp --help and enforces ACP availability only when AGY_MCP_TRANSPORT=acp", (t) => {
+  const tempDir = mkdtempSync(path.join(os.tmpdir(), "agy-cli-doctor-acp-"));
+  t.after(() => rmSync(tempDir, { recursive: true, force: true }));
+
+  const writeMockBin = (name, supportsAcp) => {
+    const binPath = path.join(tempDir, name);
+    writeFileSync(
+      binPath,
+      `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] === "--version") {
+  console.log("1.5.21-test");
+} else if (args[0] === "--help") {
+  console.log("--output-format --print-timeout --disable-slash-commands --conversation --mode --sandbox");
+} else if (args[0] === "acp" && args[1] === "--help") {
+  if (${supportsAcp ? "true" : "false"}) {
+    console.log("Usage: agy acp [flags]\\n  --stdio  Use stdio JSON-RPC transport");
+  } else {
+    console.error("unknown command acp");
+    process.exit(1);
+  }
+}
+`,
+      "utf8",
+    );
+    chmodSync(binPath, 0o755);
+    return binPath;
+  };
+
+  const withAcpBin = writeMockBin("agy-with-acp.mjs", true);
+  const withoutAcpBin = writeMockBin("agy-without-acp.mjs", false);
+
+  const cliWithAcp = runCli(["--doctor"], tempDir, {
+    AGY_MCP_BIN: withAcpBin,
+    AGY_MCP_TRANSPORT: "cli",
+  });
+  assert.equal(cliWithAcp.status, 0);
+  assert.match(cliWithAcp.stdout, /Transport:\s*cli/);
+  assert.match(cliWithAcp.stdout, /ACP transport:\s*available/);
+
+  const acpWithAcp = runCli(["--doctor"], tempDir, {
+    AGY_MCP_BIN: withAcpBin,
+    AGY_MCP_TRANSPORT: "acp",
+  });
+  assert.equal(acpWithAcp.status, 0);
+  assert.match(acpWithAcp.stdout, /Transport:\s*acp/);
+  assert.match(acpWithAcp.stdout, /ACP transport:\s*available/);
+
+  const cliWithoutAcp = runCli(["--doctor"], tempDir, {
+    AGY_MCP_BIN: withoutAcpBin,
+    AGY_MCP_TRANSPORT: "cli",
+  });
+  assert.equal(cliWithoutAcp.status, 0);
+  assert.match(cliWithoutAcp.stdout, /Transport:\s*cli/);
+  assert.match(cliWithoutAcp.stdout, /ACP transport:\s*unavailable/);
+
+  const acpWithoutAcp = runCli(["--doctor"], tempDir, {
+    AGY_MCP_BIN: withoutAcpBin,
+    AGY_MCP_TRANSPORT: "acp",
+  });
+  assert.notEqual(acpWithoutAcp.status, 0);
+  assert.match(acpWithoutAcp.stderr, /ACP transport|agy acp --help/i);
 });

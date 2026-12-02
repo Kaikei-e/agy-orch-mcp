@@ -137,4 +137,3 @@ All test fixtures in `test/fixtures/host-traces/` are **prominently labeled synt
 - Real host rollout fixtures (20 Codex + 20 Claude Code) not yet available
 - `events.jsonl` correlation with agy-orch run events pending foundation integration
 - Worker/gate/fetch/raw-digest/walltime metrics require foundation runtime hooks
-- CLI entrypoints need integration testing with actual `pnpm build` output (currently blocked by foundation TS errors in `src/artifacts/store.ts`)

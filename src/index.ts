@@ -17,6 +17,7 @@ import {
   installGuard,
   uninstallGuard,
 } from "./guard.js";
+import { AcpPool } from "./acp/index.js";
 import { ProcessRunner } from "./process.js";
 import { createServer } from "./server.js";
 import { auditPermissions } from "./settings-audit.js";
@@ -30,7 +31,7 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
     process.stdout.write(
-      `agy-orch-mcp ${version}\n\nUsage: agy-orch-mcp [--help | --version | --doctor | --install-guard | --uninstall-guard]\n\nWith no arguments, serves MCP over stdio.\n--doctor checks the workspace, CLI flags, guard hook, and permission settings without starting a model turn.\n--install-guard installs or updates the command guard hook in ~/.gemini/config/hooks.json.\n--uninstall-guard removes the command guard hook from ~/.gemini/config/hooks.json.\n\nSettings: AGY_MCP_BIN, AGY_MCP_DEFAULT_WORKSPACE, AGY_MCP_ALLOWED_ROOT,\nAGY_MCP_DEFAULT_MODEL (default ${DEFAULT_MODEL}), AGY_MCP_SUBAGENT_MODEL (default ${DEFAULT_SUBAGENT_MODEL}),\nAGY_MCP_FAST_MODEL (default AGY_MCP_SUBAGENT_MODEL), AGY_MCP_REASONING_MODEL (default ${DEFAULT_REASONING_MODEL}),\nAGY_MCP_MAX_CONCURRENT (default 8, range 1-32),\nAGY_MCP_MAX_OUTPUT_CHARS, AGY_MCP_MAX_BUFFER_BYTES, AGY_MCP_CONTEXT_ROTATE_TOKENS, AGY_MCP_ALLOW_FULL_AUTONOMY,\nAGY_MCP_GUARD, AGY_MCP_ENV_ISOLATION, AGY_MCP_ENV_ROOT, AGY_MCP_CACHE_ROOT, AGY_MCP_ENV_TTL_HOURS, AGY_MCP_TASKS.\nSee https://github.com/Kaikei-e/agy-orch-mcp for setup.\n`,
+      `agy-orch-mcp ${version}\n\nUsage: agy-orch-mcp [--help | --version | --doctor | --install-guard | --uninstall-guard]\n\nWith no arguments, serves MCP over stdio.\n--doctor checks the workspace, CLI flags, guard hook, and permission settings without starting a model turn.\n--install-guard installs or updates the command guard hook in ~/.gemini/config/hooks.json.\n--uninstall-guard removes the command guard hook from ~/.gemini/config/hooks.json.\n\nSettings: AGY_MCP_BIN, AGY_MCP_DEFAULT_WORKSPACE, AGY_MCP_ALLOWED_ROOT,\nAGY_MCP_DEFAULT_MODEL (default ${DEFAULT_MODEL}), AGY_MCP_SUBAGENT_MODEL (default ${DEFAULT_SUBAGENT_MODEL}),\nAGY_MCP_FAST_MODEL (default AGY_MCP_SUBAGENT_MODEL), AGY_MCP_REASONING_MODEL (default ${DEFAULT_REASONING_MODEL}),\nAGY_MCP_TRANSPORT (default cli: cli|acp), AGY_MCP_ACP_IDLE_TIMEOUT_SEC (default 300, range 10-3600),\nAGY_MCP_STORAGE_DIR (alias AGY_ORCH_STORAGE_DIR),\nAGY_MCP_MAX_CONCURRENT (default 8, range 1-32),\nAGY_MCP_MAX_OUTPUT_CHARS, AGY_MCP_MAX_BUFFER_BYTES, AGY_MCP_CONTEXT_ROTATE_TOKENS, AGY_MCP_ALLOW_FULL_AUTONOMY,\nAGY_MCP_GUARD, AGY_MCP_ENV_ISOLATION, AGY_MCP_ENV_ROOT, AGY_MCP_CACHE_ROOT, AGY_MCP_ENV_TTL_HOURS, AGY_MCP_TASKS.\nSee https://github.com/Kaikei-e/agy-orch-mcp for setup.\n`,
     );
     return;
   }
@@ -92,6 +93,24 @@ async function main(): Promise<void> {
               );
           }
       }
+      const acpHelp = await runner.run({
+        bin: config.bin,
+        args: ["acp", "--help"],
+        cwd: config.defaultWorkspace,
+        timeoutMs: 10_000,
+        maxBufferBytes: config.maxBufferBytes,
+      });
+      const acpAvailable =
+        !acpHelp.failure &&
+        acpHelp.exitCode === 0 &&
+        (acpHelp.stdout + acpHelp.stderr).includes("--stdio");
+      if (config.transport === "acp" && !acpAvailable) {
+        throw new Error(
+          acpHelp.error ??
+            "Installed agy does not support ACP transport (`agy acp --help` failed or is missing --stdio); update Antigravity CLI or set AGY_MCP_TRANSPORT=cli.",
+        );
+      }
+
       const hooksPath = defaultHooksPath();
       const gStatus = guardStatus(
         hooksPath,
@@ -101,6 +120,10 @@ async function main(): Promise<void> {
         gStatus === "installed"
           ? `Guard hook: installed (${hooksPath})`
           : `Guard hook: ${gStatus} (${hooksPath}; run \`agy-orch-mcp --install-guard\` to fix)`;
+      const acpGuardWarning =
+        config.transport === "acp" && gStatus !== "installed"
+          ? `Warning: AGY_MCP_TRANSPORT=acp requires the guard hook to enforce fixed deny rules; run \`agy-orch-mcp --install-guard\` (non-full turns fall back to -p CLI transport until installed).\n`
+          : "";
 
       const settingsPath = path.join(
         homedir(),
@@ -131,7 +154,21 @@ async function main(): Promise<void> {
       }
 
       process.stdout.write(
-        `Workspace: ${config.defaultWorkspace}\nAllowed root: ${config.allowedRoot ?? "unrestricted"}\nDefault model: ${config.defaultModel ?? "CLI default"}\nSubagent model: ${config.subagentModel ?? "CLI default"}\nFast worker model: ${config.fastModel ?? "CLI default"}\nReasoning worker model: ${config.reasoningModel ?? "CLI default"}\nMax concurrent CLI processes: ${config.maxConcurrent}\nFull autonomy: ${config.allowFullAutonomy ? "enabled" : "disabled"}\n${guardLine}\n${auditLines}\nCLI compatibility checks passed. Authentication and workspace trust require an interactive agy session.\n`,
+        `Workspace: ${config.defaultWorkspace}\n` +
+          `Allowed root: ${config.allowedRoot ?? "unrestricted"}\n` +
+          `Transport: ${config.transport}\n` +
+          `ACP transport: ${acpAvailable ? "available" : "unavailable"}\n` +
+          `Default model: ${config.defaultModel ?? "CLI default"}\n` +
+          `Subagent model: ${config.subagentModel ?? "CLI default"}\n` +
+          `Fast worker model: ${config.fastModel ?? "CLI default"}\n` +
+          `Reasoning worker model: ${config.reasoningModel ?? "CLI default"}\n` +
+          `Max concurrent CLI processes: ${config.maxConcurrent}\n` +
+          `Full autonomy: ${config.allowFullAutonomy ? "enabled" : "disabled"}\n` +
+          `${guardLine}\n` +
+          `${acpGuardWarning}` +
+          `${auditLines}\n` +
+          `Conversation hygiene: agy no longer auto-prunes >500 saved conversations; run \`agy conversations clean\` or \`agy conversations compact\` periodically.\n` +
+          `CLI compatibility checks passed. Authentication and workspace trust require an interactive agy session.\n`,
       );
     } finally {
       await runner.close();
@@ -139,11 +176,19 @@ async function main(): Promise<void> {
     return;
   }
 
+  const acpPool =
+    config.transport === "acp"
+      ? new AcpPool({
+          maxConcurrent: config.maxConcurrent,
+          idleTimeoutMs: config.acpIdleTimeoutSec * 1_000,
+        })
+      : undefined;
+
   let shuttingDown: Promise<void> | undefined;
   const shutdown = (code = 0): Promise<void> => {
     shuttingDown ??= (async () => {
       process.exitCode = code;
-      await runner.close();
+      await Promise.allSettled([runner.close(), acpPool?.close()]);
       await handle.close();
       process.stdin.pause();
     })();
@@ -151,7 +196,7 @@ async function main(): Promise<void> {
   };
   const handle = serveStdio(
     () => {
-      const server = createServer(config, runner);
+      const server = createServer(config, runner, acpPool);
       const prevOnClose = server.server.onclose;
       server.server.onclose = () => {
         prevOnClose?.();
