@@ -51,7 +51,6 @@ export interface AcquireSessionParams {
   env?: Record<string, string>;
   envProfileKey?: string;
   workspace: string;
-  cwd?: string;
   conversationId?: string;
   additionalDirectories?: string[];
   processPerSession?: boolean;
@@ -124,9 +123,14 @@ function hashEnvProfile(env: Record<string, string> | undefined): string {
   return hash.digest("hex").slice(0, 16);
 }
 
+/**
+ * `cwd` is part of the key because agy acp adds its process cwd to every
+ * session's workspace roots, loading that directory's hooks, rules, and skills.
+ */
 export function computeWorkerKey(params: {
   bin: string;
   autonomy: AcpAutonomy;
+  cwd: string;
   env?: Record<string, string>;
   envProfileKey?: string;
   processPerSession?: boolean;
@@ -139,6 +143,7 @@ export function computeWorkerKey(params: {
   return JSON.stringify([
     params.bin,
     params.autonomy,
+    path.resolve(params.cwd),
     Boolean(params.processPerSession),
     envKey,
     dirsKey,
@@ -274,15 +279,16 @@ export class AcpPool {
       throw new AcpTransportError("ACP pool is closed");
     }
 
+    const resolvedWorkspace = path.resolve(params.workspace);
     const workerKey = computeWorkerKey({
       bin: params.bin,
       autonomy: params.autonomy,
+      cwd: resolvedWorkspace,
       env: params.env,
       envProfileKey: params.envProfileKey,
       processPerSession: params.processPerSession,
       addDirs: params.addDirs,
     });
-    const resolvedWorkspace = path.resolve(params.workspace);
 
     if (params.conversationId) {
       const requestedKey = params.conversationId.toLowerCase();
@@ -314,8 +320,6 @@ export class AcpPool {
       }
 
       const worker = await this.getOrCreateWorker(workerKey, params);
-      worker.activeTurns++;
-      worker.lastUsedAt = Date.now();
       try {
         const sessionResult = await worker.client.sessionResume({
           sessionId: params.conversationId,
@@ -343,8 +347,6 @@ export class AcpPool {
     }
 
     const worker = await this.getOrCreateWorker(workerKey, params);
-    worker.activeTurns++;
-    worker.lastUsedAt = Date.now();
     try {
       const sessionResult = await worker.client.sessionNew({
         cwd: resolvedWorkspace,
@@ -447,13 +449,35 @@ export class AcpPool {
         worker.activeTurns === 0 &&
         this.countSessionsForWorker(worker.key) === 0
       ) {
-        this.workers.delete(worker.key);
-        await worker.client.close(this.closeGraceMs).catch(() => {});
-        if (worker.workerEnvDir) {
-          this.tempDirs.delete(worker.workerEnvDir);
-          await removeIsolatedEnv(worker.workerEnvDir).catch(() => {});
-        }
+        await this.shutdownWorker(worker);
       }
+    }
+  }
+
+  private async retireIdleWorkers(limit: number): Promise<void> {
+    const idle = [...this.workers.values()]
+      .filter(
+        (worker) =>
+          !worker.connecting &&
+          worker.activeTurns === 0 &&
+          ![...this.sessions.values()].some(
+            (session) => session.workerKey === worker.key && session.inUse,
+          ),
+      )
+      .sort((a, b) => a.lastUsedAt - b.lastUsedAt);
+    for (const worker of idle) {
+      if (this.workers.size <= limit) return;
+      if (this.workers.get(worker.key) !== worker) continue;
+      await this.shutdownWorker(worker);
+    }
+  }
+
+  private async shutdownWorker(worker: WorkerEntry): Promise<void> {
+    this.removeWorkerReferences(worker.client);
+    await worker.client.close(this.closeGraceMs).catch(() => {});
+    if (worker.workerEnvDir) {
+      this.tempDirs.delete(worker.workerEnvDir);
+      await removeIsolatedEnv(worker.workerEnvDir).catch(() => {});
     }
   }
 
@@ -713,6 +737,7 @@ export class AcpPool {
       try {
         const client = await existing.ready;
         if (client.isAlive() && this.workers.get(workerKey) === existing) {
+          existing.activeTurns++;
           existing.lastUsedAt = Date.now();
           return existing;
         }
@@ -730,7 +755,7 @@ export class AcpPool {
 
     const client = new AcpClient({
       bin: params.bin,
-      cwd: params.cwd ?? params.workspace,
+      cwd: path.resolve(params.workspace),
       autonomy: params.autonomy,
       processPerSession: params.processPerSession,
       addDirs: params.addDirs,
@@ -752,7 +777,7 @@ export class AcpPool {
       ready: undefined as unknown as Promise<AcpClient>,
       workerEnvDir: params.workerEnvDir,
       connecting: true,
-      activeTurns: 0,
+      activeTurns: 1,
       lastUsedAt: Date.now(),
     };
     const ready = client
@@ -771,6 +796,11 @@ export class AcpPool {
       });
     (entry as { ready: Promise<AcpClient> }).ready = ready;
     this.workers.set(workerKey, entry);
+    // Workers are per workspace, so one-shot workspaces such as batch
+    // worktrees would otherwise each hold an idle agy process until the sweep.
+    // Retire only after registering this worker so concurrent callers share it.
+    ready.catch(() => {});
+    await this.retireIdleWorkers(this.maxConcurrent);
 
     await ready;
     if (this.closed) {

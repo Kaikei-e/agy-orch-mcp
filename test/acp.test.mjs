@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -1227,6 +1228,80 @@ test("AcpPool multiplexes concurrent sessions on one pooled worker with zero cro
     new Set([r1.conversationId, r2.conversationId, r3.conversationId]).size,
     3,
   );
+});
+
+test("AcpPool starts each worker in its session workspace, never the default workspace", async (t) => {
+  const tmp = makeTempDir(t);
+  const defaultWorkspace = makeGitWorkspace(t, "agy-acp-default-");
+  const other = makeGitWorkspace(t, "agy-acp-other-");
+  const config = makeConfig(tmp, defaultWorkspace);
+  const pool = makePool(tmp);
+  t.after(async () => {
+    await pool.close();
+  });
+
+  const [inOther, alsoInOther] = await Promise.all([
+    runAgyViaAcp({ prompt: "inspect", workspace: other }, config, pool),
+    runAgyViaAcp({ prompt: "inspect", workspace: other }, config, pool),
+  ]);
+  assert.equal(
+    JSON.parse(alsoInOther.response).pid,
+    JSON.parse(inOther.response).pid,
+  );
+  const inDefault = await runAgyViaAcp(
+    { prompt: "inspect", workspace: defaultWorkspace },
+    config,
+    pool,
+  );
+  assert.equal(inOther.ok, true);
+  assert.equal(inDefault.ok, true);
+  const otherInfo = JSON.parse(inOther.response);
+  const defaultInfo = JSON.parse(inDefault.response);
+  assert.equal(otherInfo.processCwd, realpathSync(other));
+  assert.equal(otherInfo.session.cwd, path.resolve(other));
+  assert.equal(defaultInfo.processCwd, realpathSync(defaultWorkspace));
+  assert.notEqual(otherInfo.pid, defaultInfo.pid);
+  assert.equal(pool.stats().workerCount, 2);
+
+  const continued = await runAgyViaAcp(
+    {
+      prompt: "inspect",
+      workspace: other,
+      conversationId: inOther.conversationId,
+    },
+    config,
+    pool,
+  );
+  assert.equal(continued.ok, true);
+  assert.equal(JSON.parse(continued.response).pid, otherInfo.pid);
+});
+
+test("AcpPool retires the least recently used idle worker instead of keeping one per workspace", async (t) => {
+  const tmp = makeTempDir(t);
+  const first = makeGitWorkspace(t, "agy-acp-first-");
+  const second = makeGitWorkspace(t, "agy-acp-second-");
+  const third = makeGitWorkspace(t, "agy-acp-third-");
+  const config = makeConfig(tmp, first, { maxConcurrent: 2 });
+  const pool = makePool(tmp, { maxConcurrent: 2 });
+  t.after(async () => {
+    await pool.close();
+  });
+
+  for (const workspace of [first, second, third]) {
+    const result = await runAgyViaAcp(
+      { prompt: "inspect", workspace },
+      config,
+      pool,
+    );
+    assert.equal(result.ok, true);
+    assert.equal(
+      JSON.parse(result.response).processCwd,
+      realpathSync(workspace),
+    );
+    assert.ok(pool.stats().workerCount <= 2);
+  }
+  assert.equal(pool.stats().workerCount, 2);
+  assert.equal(pool.stats().warmSessionCount, 2);
 });
 
 test("runAgyViaAcp emits preflightWarnings on non-full turns, omits on full, and triggers onProgress", async (t) => {

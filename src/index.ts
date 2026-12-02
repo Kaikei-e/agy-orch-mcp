@@ -18,6 +18,7 @@ import {
   uninstallGuard,
 } from "./guard.js";
 import { AcpPool } from "./acp/index.js";
+import { auditWorkspaceHarness } from "./harness-audit.js";
 import { ProcessRunner } from "./process.js";
 import { createServer } from "./server.js";
 import { auditPermissions } from "./settings-audit.js";
@@ -153,6 +154,15 @@ async function main(): Promise<void> {
             : `Permissions audit: ${settingsPath} is not readable (${err instanceof Error ? err.message : String(err)})`;
       }
 
+      const harnessWarnings = auditWorkspaceHarness(config.defaultWorkspace);
+      const harnessLines =
+        harnessWarnings.length === 0
+          ? "Workspace harness (.agents/rules, .agents/hooks.json): no load problems found"
+          : [
+              `Workspace harness: ${harnessWarnings.length} problem(s) agy skips silently`,
+              ...harnessWarnings.map((warning) => `  ${warning}`),
+            ].join("\n");
+
       process.stdout.write(
         `Workspace: ${config.defaultWorkspace}\n` +
           `Allowed root: ${config.allowedRoot ?? "unrestricted"}\n` +
@@ -167,6 +177,7 @@ async function main(): Promise<void> {
           `${guardLine}\n` +
           `${acpGuardWarning}` +
           `${auditLines}\n` +
+          `${harnessLines}\n` +
           `Conversation hygiene: agy no longer auto-prunes >500 saved conversations; run \`agy conversations clean\` or \`agy conversations compact\` periodically.\n` +
           `CLI compatibility checks passed. Authentication and workspace trust require an interactive agy session.\n`,
       );

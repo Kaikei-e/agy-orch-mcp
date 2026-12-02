@@ -17,6 +17,7 @@ import {
   guardStatus,
   type GuardStatus,
 } from "../guard.js";
+import { auditWorkspaceHarness } from "../harness-audit.js";
 import {
   isolatedEnv,
   sandboxSafeRoots,
@@ -281,7 +282,7 @@ function resolveWorkerEnv(
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([k, v]) => `${k}=${v}`)
     .join("\0");
-  const profileSeed = `${config.envIsolation}\0${autonomy}\0${effectiveEnvRoot}\0${effectiveCacheRoot}\0${sortedBase}`;
+  const profileSeed = `${config.envIsolation}\0${autonomy}\0${path.resolve(workspace)}\0${effectiveEnvRoot}\0${effectiveCacheRoot}\0${sortedBase}`;
   const envProfileKey = createHash("sha256")
     .update(profileSeed)
     .digest("hex")
@@ -423,6 +424,9 @@ export async function runAgyViaAcp(
       }
     }
   }
+  if (!options.conversationId) {
+    warnings.push(...auditWorkspaceHarness(options.workspace));
+  }
 
   let runId = options.runId;
   const traceId = options.traceId ?? `tr_${randomUUID().slice(0, 8)}`;
@@ -505,7 +509,6 @@ export async function runAgyViaAcp(
           env: workerEnvInfo.env,
           envProfileKey: workerEnvInfo.envProfileKey,
           workspace: options.workspace,
-          cwd: config.defaultWorkspace,
           conversationId: options.conversationId,
           additionalDirectories: options.additionalDirectories,
           processPerSession: config.acpProcessPerSession,
