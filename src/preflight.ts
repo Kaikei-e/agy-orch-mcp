@@ -61,7 +61,7 @@ function extractCandidates(prompt: string): string[] {
   return candidates;
 }
 
-function splitUnquotedOperators(input: string): string[] {
+export function splitUnquotedOperators(input: string): string[] {
   const parts: string[] = [];
   let current = "";
   let inSingle = false;

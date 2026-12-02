@@ -28,7 +28,17 @@ export interface AcpDeniedAction {
   title?: string;
   command?: string;
   resolution: "rejected" | "cancelled";
+  reason?: PermissionDenialReason;
 }
+
+/** Why the bridge refused a `session/request_permission`, so guidance can name the fix. */
+export type PermissionDenialReason =
+  | "plan-mode"
+  | "not-allow-listed"
+  | "shell-construct"
+  | "remote-mutation"
+  | "sandbox-autonomy"
+  | "not-a-command";
 
 export interface AcpLedgerOptions {
   /** Context token count known before this turn started, for computing turn delta. */
@@ -269,6 +279,7 @@ export class AcpLedger {
   recordPermissionDenial(
     params: AcpRequestPermissionParams,
     resolution: "rejected" | "cancelled",
+    reason?: PermissionDenialReason,
   ): void {
     const toolCall = asRecord(params.toolCall);
     const toolCallId =
@@ -300,6 +311,7 @@ export class AcpLedger {
       ...(title ? { title } : {}),
       ...(command ? { command } : {}),
       resolution,
+      ...(reason ? { reason } : {}),
     });
 
     if (toolCallId) {
