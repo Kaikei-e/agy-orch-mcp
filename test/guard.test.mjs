@@ -483,6 +483,7 @@ test("guard-hook enforces SessionStart systemMessage and PreToolUse subagent/swa
   assert.equal(resolveSubagentTier("gemini-3.8-flash-medium"), "flash");
   assert.equal(resolveSubagentTier("gemini-3.8-flash-lite"), "flash_lite");
   assert.equal(resolveSubagentTier("gemini-3.8-flash_lite"), "flash_lite");
+  assert.equal(resolveSubagentTier("gemini-helium-high"), "pro");
   assert.equal(resolveSubagentTier("gemini-4-neon-high"), "pro");
   assert.equal(resolveSubagentTier("gemini-4-neon-xhigh"), "pro");
   assert.equal(resolveSubagentTier("gemini-4-carbon-high"), "pro");

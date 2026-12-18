@@ -135,6 +135,7 @@ function buildSessionPayload(session) {
     models: {
       currentModelId: session.model,
       availableModels: [
+        { modelId: "gemini-helium-high", name: "Gemini Helium (High)" },
         { modelId: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
         { modelId: "gemini-4-neon-xhigh", name: "Gemini 4 Neon (XHigh)" },
         { modelId: "gemini-4-hydrogen-high", name: "Gemini 4 Hydrogen (High)" },
@@ -705,8 +706,8 @@ async function handleMessage(msg) {
       cwd: params?.cwd ?? process.cwd(),
       additionalDirectories: params?.additionalDirectories ?? [],
       mode: "default",
-      model: "gemini-4-neon-high",
-      baseModel: "gemini-4-neon",
+      model: "gemini-helium-high",
+      baseModel: "gemini-helium",
       effort: "high",
       open: true,
       reopened: false,

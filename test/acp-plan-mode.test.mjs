@@ -48,7 +48,7 @@ function setup(t, allow, overrides = {}) {
   const config = {
     bin: FAKE_ACP_BIN,
     defaultWorkspace: workspace,
-    defaultModel: "gemini-4-neon-high",
+    defaultModel: "gemini-helium-high",
     subagentModel: "gemini-4-hydrogen-high",
     maxBufferBytes: 8 * 1024 * 1024,
     maxConcurrent: 8,
