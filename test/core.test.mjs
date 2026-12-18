@@ -75,7 +75,7 @@ test("configuration validates AGY_MCP_DEFAULT_MODEL", () => {
       /must not contain whitespace, NUL, or start with a dash/,
     );
   }
-  assert.equal(loadConfig({}).defaultModel, "gemini-4-neon-high");
+  assert.equal(loadConfig({}).defaultModel, "gemini-helium-high");
   assert.equal(loadConfig({}).reasoningModel, "gemini-4-neon-xhigh");
   assert.equal(loadConfig({}).subagentModel, "gemini-4-hydrogen-high");
   assert.equal(loadConfig({}).fastModel, "gemini-4-hydrogen-high");

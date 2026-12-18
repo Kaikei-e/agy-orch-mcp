@@ -41,6 +41,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- Built-in `AGY_MCP_DEFAULT_MODEL` default is now `gemini-helium-high` (Gemini Helium High; Antigravity CLI identifier `gemini-helium` with High thinking level), replacing `gemini-4-neon-high`. Subagent / fast (`gemini-4-hydrogen-high`) and reasoning (`gemini-4-neon-xhigh`) tier defaults are unchanged.
 - Web research stays on `search_web`: the server instructions tell hosts to have workers set its `domain` argument to the primary source, count only facts cited to that domain, report each fact with its query, domain and citation, and never fetch pages with `curl`, `wget` or other shell commands (headless `agy` exposes no page-reading tool). The ACP `mode: "plan"` denial guidance now points web reads to `search_web` instead of only suggesting a rerun in `accept-edits`, which would let an allow-listed `curl` through. README examples show a web research packet.
 - Updated the built-in model defaults and tier ladder: `AGY_MCP_DEFAULT_MODEL` defaults to `gemini-4-neon-high`, `AGY_MCP_SUBAGENT_MODEL` and `AGY_MCP_FAST_MODEL` default to `gemini-4-hydrogen-high` (replacing the retired `gemini-4-argon-medium`), and `AGY_MCP_REASONING_MODEL` defaults to `gemini-4-neon-xhigh` (replacing `gemini-4-carbon-high`). Escalation is skipped when the reasoning tier resolves to the fast-tier model, and `--doctor` reports all configured model tiers.
 - Upgraded repository tooling and dev dependencies to `pnpm@12.25.1`, `@types/node@^26.6.11`, and `prettier@^3.10.1`.
