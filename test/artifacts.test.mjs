@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -145,4 +145,24 @@ test("ArtifactStore enforces per-run storage budget cap", (t) => {
       content: "b".repeat(300),
     });
   }, /Artifact storage budget exceeded/);
+});
+
+test("ArtifactStore treats a manifest with missing fields as an unknown run", (t) => {
+  const { store, tmpDir } = setupStore(t);
+  const runId = "broken-manifest";
+  store.initRun(runId, tmpDir);
+  writeFileSync(path.join(store.getRunDir(runId), "manifest.json"), "{}");
+
+  assert.equal(store.loadManifest(runId), null);
+  assert.equal(store.resolveSelector(runId, "manifest"), null);
+  assert.throws(
+    () =>
+      store.saveArtifact({
+        runId,
+        kind: "stdout",
+        relativePath: "out.log",
+        content: "x",
+      }),
+    /Invalid manifest for run broken-manifest/,
+  );
 });

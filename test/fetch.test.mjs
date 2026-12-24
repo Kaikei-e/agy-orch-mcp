@@ -163,3 +163,74 @@ test("executeFetch returns structured error for non-existent run or artifact", (
   assert.equal(missingRun.isError, true);
   assert.ok(missingRun.content[0].text.includes("Run not found"));
 });
+
+test("executeFetch pages through one long line with byte_offset", (t) => {
+  const { store, tmpDir } = setupStore(t);
+  const runId = "fetch-run-offset";
+  store.initRun(runId, tmpDir);
+  const content = "日本語abc".repeat(40);
+  const art = store.saveArtifact({
+    runId,
+    kind: "stdout",
+    relativePath: "out.log",
+    content,
+  });
+
+  let rebuilt = "";
+  let offset = 0;
+  for (let page = 0; page < 50; page++) {
+    const result = executeFetch(
+      {
+        schema_version: "1",
+        run_id: runId,
+        artifact_id: art.id,
+        max_bytes: 100,
+        byte_offset: offset,
+      },
+      store,
+    );
+    const { content: slice, range, notice } = result.structuredContent;
+    rebuilt += slice;
+    offset += range.bytes_returned;
+    if (!range.truncated) break;
+    assert.match(notice, /byte_offset/);
+  }
+  assert.equal(rebuilt, content);
+});
+
+test("executeFetch returns next_byte_offset where a truncated slice ended", (t) => {
+  const { store, tmpDir } = setupStore(t);
+  const runId = "fetch-run-next-offset";
+  store.initRun(runId, tmpDir);
+  const art = store.saveArtifact({
+    runId,
+    kind: "stdout",
+    relativePath: "out.log",
+    content: "one\r\ntwo\r\n日本語\r\nend",
+  });
+  const pages = (first) => {
+    const seen = [];
+    let next = first;
+    while (next) {
+      const { content, range } = executeFetch(
+        { schema_version: "1", run_id: runId, artifact_id: art.id, ...next },
+        store,
+      ).structuredContent;
+      seen.push(content);
+      assert.equal(range.next_byte_offset !== undefined, range.truncated);
+      const { start_line: _startLine, ...limits } = next;
+      next = range.truncated
+        ? { ...limits, byte_offset: range.next_byte_offset }
+        : undefined;
+    }
+    return seen;
+  };
+
+  assert.deepEqual(pages({ max_lines: 2 }), ["one\ntwo", "日本語\nend"]);
+  assert.deepEqual(pages({ start_line: 2, max_lines: 1 }), [
+    "two",
+    "日本語",
+    "end",
+  ]);
+  assert.deepEqual(pages({ start_line: 3, max_bytes: 7 }), ["日本", "語\nend"]);
+});

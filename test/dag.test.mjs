@@ -278,7 +278,6 @@ test("validateBatchRequest enforces server limits on task/gate counts and clamps
     maxTasks: 2,
     maxGates: 1,
     maxWorkerCalls: 5,
-    maxReplans: 1,
     maxRepairAttempts: 2,
     maxParallelism: 2,
     maxWallTimeMs: 60_000,
@@ -349,7 +348,6 @@ test("validateBatchRequest clamps all budget fields and reports adjustments", ()
     maxTasks: 5,
     maxGates: 5,
     maxWorkerCalls: 10,
-    maxReplans: 1,
     maxRepairAttempts: 2,
     maxParallelism: 4,
     maxWallTimeMs: 120_000,
@@ -369,7 +367,6 @@ test("validateBatchRequest clamps all budget fields and reports adjustments", ()
       ],
       budget: {
         max_worker_calls: 25,
-        max_replans: 3,
         max_repair_attempts: 4,
         max_parallelism: 8,
         wall_time_ms: 300_000,
@@ -379,13 +376,11 @@ test("validateBatchRequest clamps all budget fields and reports adjustments", ()
   );
 
   assert.equal(req.budget.max_worker_calls, 10);
-  assert.equal(req.budget.max_replans, 1);
   assert.equal(req.budget.max_repair_attempts, 2);
   assert.equal(req.budget.max_parallelism, 4);
   assert.equal(req.budget.wall_time_ms, 120_000);
   assert.deepEqual(req.budget_adjustments, [
     { field: "max_worker_calls", requested: 25, applied: 10 },
-    { field: "max_replans", requested: 3, applied: 1 },
     { field: "max_repair_attempts", requested: 4, applied: 2 },
     { field: "max_parallelism", requested: 8, applied: 4 },
     { field: "wall_time_ms", requested: 300_000, applied: 120_000 },
@@ -457,4 +452,66 @@ test("validateBatchRequest handles trailing-slash include containing nested owns
       ],
     });
   });
+});
+
+test("validateBatchRequest rejects settings that have no effect", () => {
+  const request = (extra) => ({
+    schema_version: "1",
+    workspace: { root: "/tmp" },
+    tasks: [
+      {
+        id: "t1",
+        objective: "1",
+        scope: { include: ["src/**"] },
+        owns: ["src/a.ts"],
+      },
+    ],
+    ...extra,
+  });
+  const gate = { id: "g1", after: ["t1"], command: ["true"] };
+
+  assert.throws(
+    () => validateBatchRequest(request({ budget: { max_replans: 1 } })),
+    /max_replans/,
+  );
+  assert.throws(
+    () =>
+      validateBatchRequest(request({ return: { include_patch_stat: true } })),
+    /include_patch_stat/,
+  );
+  assert.throws(
+    () =>
+      validateBatchRequest(
+        request({
+          gates: [{ ...gate, on_fail: { escalate_when: ["RATE_LIMIT"] } }],
+        }),
+      ),
+    /escalate_when/,
+  );
+  assert.equal(
+    validateBatchRequest(
+      request({ gates: [{ ...gate, on_fail: { repair_attempts: 2 } }] }),
+    ).gates[0].on_fail.repair_attempts,
+    2,
+  );
+});
+
+test("validateBatchRequest rejects payloads over 1 MiB", () => {
+  const task = (i) => ({
+    id: `t${i}`,
+    objective: "x".repeat(32_000),
+    scope: { include: ["src/**"] },
+    owns: [`src/${i}.ts`],
+    acceptance: Array.from({ length: 8 }, () => "y".repeat(4_096)),
+  });
+  const request = (count) => ({
+    schema_version: "1",
+    workspace: { root: "/tmp" },
+    tasks: Array.from({ length: count }, (_, i) => task(i)),
+  });
+  assert.doesNotThrow(() => validateBatchRequest(request(15)));
+  assert.throws(
+    () => validateBatchRequest(request(17)),
+    /Payload exceeds size limit of 1048576 bytes/,
+  );
 });

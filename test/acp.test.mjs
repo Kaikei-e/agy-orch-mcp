@@ -43,6 +43,7 @@ import { ArtifactStore } from "../dist/artifacts/store.js";
 import { loadConfig } from "../dist/config.js";
 import { pruneEnvRoots } from "../dist/isolation.js";
 import { ProcessRunner } from "../dist/process.js";
+import { createAntigravityWorker } from "../dist/workers/antigravity-worker.js";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
@@ -1811,4 +1812,129 @@ test("AcpClient strips host session env vars while preserving unrelated vars and
   assert.equal("CLAUDECODE" in overrideEnv, false);
   assert.equal("CLAUDE_CODE_SESSION_ID" in overrideEnv, false);
   assert.equal(overrideEnv.NO_COLOR, "1");
+});
+
+test("runAgyViaAcp never reports a turn that stopped early as SUCCESS", async (t) => {
+  const tmp = makeTempDir(t);
+  const workspace = makeGitWorkspace(t);
+  const config = makeConfig(tmp, workspace);
+  const pool = makePool(tmp);
+  t.after(async () => {
+    await pool.close();
+  });
+  const run = (prompt) =>
+    runAgyViaAcp({ prompt, workspace }, config, pool, undefined);
+
+  for (const reason of ["max_tokens", "max_turn_requests"]) {
+    const result = await run(`stop:${reason}`);
+    assert.equal(result.ok, false);
+    assert.equal(result.status, "ERROR");
+    assert.match(result.error ?? "", new RegExp(`\\b${reason}\\b`));
+    assert.equal(result.resumable, true);
+    assert.ok(result.conversationId);
+    assert.equal(result.partialResponse, "partial answer");
+  }
+
+  const unknown = await run("stop:brand_new_reason");
+  assert.equal(unknown.status, "ERROR");
+  assert.match(unknown.error ?? "", /session\/prompt.*stopReason/);
+
+  const finished = await run("stop:end_turn");
+  assert.equal(finished.status, "SUCCESS");
+  assert.equal(finished.resumable, undefined);
+});
+
+test("runAgyViaAcp explains malformed worker replies", async (t) => {
+  const tmp = makeTempDir(t);
+  const workspace = makeTempDir(t, "agy-acp-ws-");
+  const config = makeConfig(tmp, workspace);
+  const pool = makePool(tmp);
+  t.after(async () => {
+    await pool.close();
+  });
+
+  const nullResult = await runAgyViaAcp(
+    { prompt: "null-result", workspace },
+    config,
+    pool,
+  );
+  assert.equal(nullResult.status, "ERROR");
+  assert.match(nullResult.error ?? "", /invalid session\/prompt result/);
+
+  const stringError = await runAgyViaAcp(
+    { prompt: "string-error", workspace },
+    config,
+    pool,
+  );
+  assert.equal(stringError.status, "ERROR");
+  assert.match(stringError.error ?? "", /backend quota exceeded/);
+
+  for (const raw of ["null", "{}", '{"sessionId":123}']) {
+    const client = new AcpClient({
+      bin: FAKE_ACP_BIN,
+      cwd: workspace,
+      autonomy: "safe",
+      tempBaseDir: tmp,
+      env: { FAKE_ACP_SESSION_NEW_RESULT: raw },
+    });
+    await client.connect();
+    await assert.rejects(
+      () => client.sessionNew({ cwd: workspace }),
+      /invalid session\/new result/,
+    );
+    await client.close();
+  }
+});
+
+test("A batch worker resumes an ACP turn that stopped at max_tokens", async (t) => {
+  const tmp = makeTempDir(t);
+  const workspace = makeGitWorkspace(t);
+  const config = {
+    ...loadConfig({
+      AGY_MCP_BIN: createDualModeFixture(tmp),
+      AGY_MCP_DEFAULT_WORKSPACE: workspace,
+      AGY_MCP_TRANSPORT: "acp",
+      AGY_MCP_GUARD: "off",
+      AGY_MCP_ENV_ISOLATION: "off",
+      XDG_STATE_HOME: tmp,
+    }),
+  };
+  const runner = new ProcessRunner(2);
+  const pool = makePool(tmp);
+  t.after(async () => {
+    await pool.close();
+    await runner.close();
+  });
+  const worker = createAntigravityWorker(config, { runner, acpPool: pool });
+  const request = {
+    task: {
+      id: "t",
+      objective: "STOP_MAX_TOKENS_ONCE",
+      scope: { include: ["src/**"] },
+      owns: ["src/a.txt"],
+    },
+    workspace,
+    runId: "run_x",
+    traceId: "tr_x",
+    attemptId: "att_x",
+    tier: "fast",
+    timeoutMs: 60_000,
+  };
+
+  let resumes = 0;
+  const resumed = await worker.execute({
+    ...request,
+    resume: { consume: () => ++resumes === 1 },
+  });
+  assert.equal(resumed.status, "succeeded");
+  assert.equal(resumed.turns, 2);
+  assert.match(resumed.stdout, /stopped before it finished/);
+
+  const exhausted = await worker.execute({
+    ...request,
+    resume: { consume: () => false },
+  });
+  assert.equal(exhausted.status, "failed");
+  assert.notEqual(exhausted.failureClass, "WORKER_TIMEOUT");
+  assert.match(exhausted.message ?? "", /max_tokens/);
 });

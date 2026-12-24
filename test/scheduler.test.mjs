@@ -1519,3 +1519,118 @@ test("Runtime Scheduler Suite", async (t) => {
     },
   );
 });
+
+async function runGateBatch(t, { onRepair, onFail, budget }) {
+  const { tmpDir, baseRev } = await createTempRepo();
+  t.after(() => fs.rm(tmpDir, { recursive: true, force: true }));
+  let workerCalls = 0;
+  const worker = {
+    async execute(req) {
+      workerCalls++;
+      if (req.task.id.startsWith("repair-")) return await onRepair(req);
+      await fs.writeFile(path.join(req.workspace, "src", "a.txt"), "bad\n");
+      return { status: "succeeded", stdout: "", stderr: "" };
+    },
+  };
+  const response = await executeBatch(
+    {
+      schema_version: "1",
+      workspace: { root: tmpDir, base_revision: baseRev },
+      tasks: [
+        {
+          id: "a",
+          objective: "Create a",
+          scope: { include: ["src/**"] },
+          owns: ["src/a.txt"],
+        },
+      ],
+      gates: [
+        {
+          id: "g",
+          after: ["a"],
+          command: ["grep", "good", "src/a.txt"],
+          ...(onFail ? { on_fail: onFail } : {}),
+        },
+      ],
+      ...(budget ? { budget } : {}),
+    },
+    {
+      store: new ArtifactStore(
+        tmpDir,
+        path.join(tmpDir, ".git", "agy-orch"),
+        DEFAULT_SERVER_LIMITS,
+      ),
+      config: createConfig(tmpDir),
+      worker,
+    },
+  );
+  return { response, workerCalls };
+}
+
+const writesA = (content) => async (req) => {
+  await fs.writeFile(path.join(req.workspace, "src", "a.txt"), content);
+  return { status: "succeeded", stdout: "", stderr: "" };
+};
+
+test("Repair worker calls are counted in metrics and the summary", async (t) => {
+  const { response, workerCalls } = await runGateBatch(t, {
+    onRepair: writesA("good\n"),
+  });
+  assert.strictEqual(workerCalls, 2);
+  assert.strictEqual(response.metrics.worker_calls, 2);
+  assert.match(response.summary, /Worker calls: 2/);
+});
+
+test("A gate that passes after repair reports no error", async (t) => {
+  const { response } = await runGateBatch(t, { onRepair: writesA("good\n") });
+  assert.strictEqual(response.status, "succeeded");
+  assert.strictEqual(response.gates[0].status, "passed");
+  assert.strictEqual(response.gates[0].error, undefined);
+});
+
+test("A rejected or failed repair reports why it failed", async (t) => {
+  const outOfScope = await runGateBatch(t, {
+    onRepair: async (req) => {
+      await fs.writeFile(path.join(req.workspace, "src", "other.txt"), "x\n");
+      return { status: "succeeded", stdout: "", stderr: "" };
+    },
+  });
+  assert.strictEqual(outOfScope.response.unresolved.length, 1);
+  assert.match(
+    outOfScope.response.unresolved[0].message,
+    /^Gate failed with exit code 1.*SCOPE_VIOLATION.*src\/other\.txt/,
+  );
+
+  const workerFailed = await runGateBatch(t, {
+    onRepair: async () => ({
+      status: "failed",
+      stdout: "",
+      stderr: "",
+      message: "worker ran out of quota",
+    }),
+  });
+  assert.match(
+    workerFailed.response.unresolved[0].message,
+    /^Gate failed with exit code 1.*worker ran out of quota/,
+  );
+});
+
+test("on_fail.repair_attempts sets the repair count of its gate within the batch budget", async (t) => {
+  let n = 0;
+  const onRepair = (req) => writesA(`still bad ${n++}\n`)(req);
+  const repairs = async (onFail, budget) =>
+    (await runGateBatch(t, { onRepair, onFail, budget })).response.metrics
+      .retries;
+
+  assert.strictEqual(await repairs({ repair_attempts: 0 }), 0);
+  assert.strictEqual(await repairs({ repair_attempts: 2 }), 2);
+  assert.strictEqual(
+    await repairs({ repair_attempts: 5 }, { max_worker_calls: 10 }),
+    DEFAULT_SERVER_LIMITS.maxRepairAttempts,
+  );
+  assert.strictEqual(
+    await repairs({ repair_attempts: 2 }, { max_repair_attempts: 1 }),
+    1,
+  );
+  assert.strictEqual(await repairs(undefined, undefined), 1);
+});

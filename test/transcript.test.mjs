@@ -206,3 +206,22 @@ test("readLastPlannerText returns last non-empty PLANNER_RESPONSE content within
   assert.equal(readLastPlannerText("bad-id", sinceMs, home), undefined);
   assert.equal(readLastPlannerText(randomUUID(), sinceMs, home), undefined);
 });
+
+test("transcript readers skip JSON lines that are not objects", (t) => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "agy-transcript-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const id = randomUUID();
+  const sinceMs = Date.parse("2026-11-09T11:34:15Z");
+  writeTranscript(home, id, [
+    "null",
+    "42",
+    {
+      type: "PLANNER_RESPONSE",
+      created_at: "2026-11-09T11:34:17Z",
+      content: "Checking the tree.",
+      tool_calls: [{ name: "run_command", args: { CommandLine: '"ls -la"' } }],
+    },
+  ]);
+  assert.deepEqual(readDeniedCommands(id, sinceMs, home), ["ls -la"]);
+  assert.equal(readLastPlannerText(id, sinceMs, home), "Checking the tree.");
+});
