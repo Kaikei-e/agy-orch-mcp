@@ -44,6 +44,7 @@ import {
 } from "./ledger.js";
 import { AcpPool, type WarmSession } from "./pool.js";
 import {
+  asRecord,
   AcpRpcError,
   cancelPermissionOutcome,
   ensureSecureDir,
@@ -56,6 +57,7 @@ import {
   type AcpRequestPermissionResult,
   type AcpRunMode,
   type AcpSessionPromptResult,
+  type AcpStopReason,
 } from "./protocol.js";
 
 export const MAX_TURN_SECONDS = 900;
@@ -340,15 +342,45 @@ function resolveWorkerEnv(
   };
 }
 
+/** Why a turn that ended without an RPC error is still not a finished answer. */
+function describeStop(
+  reason: AcpStopReason,
+): { status: string; error: string; resumable: boolean } | undefined {
+  switch (reason) {
+    case "end_turn":
+      return undefined;
+    case "cancelled":
+      return {
+        status: "CANCELED",
+        error: "agy cancelled the turn",
+        resumable: false,
+      };
+    case "refusal":
+      return {
+        status: "ERROR",
+        error: "agy refused the request",
+        resumable: false,
+      };
+    case "max_tokens":
+    case "max_turn_requests":
+      return {
+        status: "ERROR",
+        error: `agy stopped before it finished (${reason}), so the response is partial. Resume with antigravity_continue using conversation_id.`,
+        resumable: true,
+      };
+    default: {
+      const _exhaustive: never = reason;
+      return _exhaustive;
+    }
+  }
+}
+
 function extractPermissionCommand(
   params: AcpRequestPermissionParams,
 ): string | undefined {
-  const rawInput = params.toolCall?.rawInput;
-  if (rawInput && typeof rawInput === "object" && !Array.isArray(rawInput)) {
-    const rec = rawInput as Record<string, unknown>;
-    const cmd = rec.CommandLine ?? rec.command ?? rec.cmd;
-    if (typeof cmd === "string" && cmd.trim()) return cmd.trim();
-  }
+  const input = asRecord(params.toolCall?.rawInput);
+  const cmd = input?.CommandLine ?? input?.command ?? input?.cmd;
+  if (typeof cmd === "string" && cmd.trim()) return cmd.trim();
   const title = params.toolCall?.title ?? params.title;
   if (typeof title === "string" && title.trim()) return title.trim();
   return undefined;
@@ -780,9 +812,12 @@ export async function runAgyViaAcp(
 
       let status: string;
       let error: string | undefined;
+      let stoppedEarly = false;
+      const stopProblem = describeStop(promptResult?.stopReason ?? "end_turn");
 
       if (timedOut) {
         status = "TIMEOUT";
+        stoppedEarly = true;
         error = `Turn reached the ${turnLimitSec}-second cap. Resume with antigravity_continue using conversation_id; partial_response, verified_outputs and workspace_changes show where it stopped.`;
       } else if (canceled) {
         status = "CANCELED";
@@ -810,12 +845,8 @@ export async function runAgyViaAcp(
       } else if (executorError !== undefined) {
         status = "ERROR";
         error = executorError;
-      } else if (promptResult?.stopReason === "cancelled") {
-        status = "CANCELED";
-        error = "agy cancelled the turn";
-      } else if (promptResult?.stopReason === "refusal") {
-        status = "ERROR";
-        error = "agy refused the request";
+      } else if (stopProblem) {
+        ({ status, error, resumable: stoppedEarly } = stopProblem);
       } else if (ledger.hasDenials()) {
         status = "PERMISSION_DENIED";
         error = deniedGuidance(deniedCommands, deniedActions);
@@ -827,13 +858,12 @@ export async function runAgyViaAcp(
         status = "SUCCESS";
       }
 
-      const resumable =
-        status === "TIMEOUT" && conversationId ? true : undefined;
+      const resumable = stoppedEarly && conversationId ? true : undefined;
 
       let partialResponse: string | undefined;
       let workspaceChanges: string[] | undefined;
       if (
-        status === "TIMEOUT" ||
+        stoppedEarly ||
         status === "PERMISSION_DENIED" ||
         status === "EMPTY_RESPONSE"
       ) {

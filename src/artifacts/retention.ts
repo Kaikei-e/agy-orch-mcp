@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import type { RunManifestV1 } from "../domain/ir.js";
+import { errorCode } from "../errors.js";
 import type { ArtifactStore } from "./store.js";
 
 export interface RetentionPolicy {
@@ -31,8 +32,8 @@ function isPidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
-  } catch (err: any) {
-    return err.code === "EPERM";
+  } catch (err) {
+    return errorCode(err) === "EPERM";
   }
 }
 

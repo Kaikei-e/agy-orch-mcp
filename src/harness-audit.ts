@@ -79,7 +79,7 @@ export function auditWorkspaceHarness(workspace: string): string[] {
       continue;
     }
     try {
-      const parsed = JSON.parse(raw) as unknown;
+      const parsed: unknown = JSON.parse(raw);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
         warnings.push(
           `Workspace hooks \`${display(hooksFile)}\` must be a JSON object of named hook groups; agy will not run them.`,

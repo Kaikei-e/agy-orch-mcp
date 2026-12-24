@@ -205,8 +205,7 @@ export function toToolResult(result: RunResult, limit: number): CallToolResult {
     ]) {
       if (JSON.stringify(data).length <= limit) break;
       if (data[key] === undefined) continue;
-      const original =
-        typeof data[key] === "string" ? (data[key] as string) : "";
+      const original = typeof data[key] === "string" ? data[key] : "";
       data[key] = "";
       if (key === "response" && original.length > 0) {
         const outline = buildResponseOutline(original);

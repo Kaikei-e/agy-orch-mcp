@@ -304,8 +304,7 @@ export function installTasksExtension(
   server: McpServer,
   registry: TaskRegistry,
 ): boolean {
-  const underlying = (server as { server?: unknown } | null | undefined)
-    ?.server;
+  const underlying = server?.server;
   if (
     !isPlainObject(underlying) ||
     typeof underlying.registerCapabilities !== "function" ||

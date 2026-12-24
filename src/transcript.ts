@@ -7,18 +7,18 @@ const DENIED = /user denied permission to run command:\n([^\n]+)/;
 const MAX_COMMANDS = 10;
 const MAX_COMMAND_CHARS = 500;
 
-interface TranscriptStep {
-  type?: unknown;
-  created_at?: unknown;
-  content?: unknown;
-  error?: unknown;
-  tool_calls?: unknown;
-}
-
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
+}
+
+function parseStep(line: string): Record<string, unknown> | undefined {
+  try {
+    return asRecord(JSON.parse(line));
+  } catch {
+    return undefined;
+  }
 }
 
 function decodeArgString(value: unknown): string | undefined {
@@ -67,17 +67,13 @@ export function readDeniedCommands(
     return [];
   }
   const commands = new Set<string>();
-  let lastPlanner: TranscriptStep | undefined;
+  let lastPlanner: Record<string, unknown> | undefined;
   let hasLaterGeneric = false;
 
   for (const line of text.split("\n")) {
     if (!line) continue;
-    let step: TranscriptStep;
-    try {
-      step = JSON.parse(line);
-    } catch {
-      continue;
-    }
+    const step = parseStep(line);
+    if (!step) continue;
     if (step.type === "PLANNER_RESPONSE") {
       lastPlanner = step;
       hasLaterGeneric = false;
@@ -134,12 +130,8 @@ export function readLastPlannerText(
   let lastContent: string | undefined;
   for (const line of text.split("\n")) {
     if (!line) continue;
-    let step: TranscriptStep;
-    try {
-      step = JSON.parse(line);
-    } catch {
-      continue;
-    }
+    const step = parseStep(line);
+    if (!step) continue;
     if (step.type !== "PLANNER_RESPONSE") continue;
     const created = Date.parse(String(step.created_at));
     if (!(created >= sinceMs - 1_000)) continue;

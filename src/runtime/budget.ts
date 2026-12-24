@@ -9,7 +9,6 @@ import type { BudgetV1 } from "../domain/ir.js";
 
 export interface ResolvedBudget {
   maxWorkerCalls: number;
-  maxReplans: number;
   maxRepairAttempts: number;
   maxParallelism: number;
   wallTimeMs: number;
@@ -18,7 +17,6 @@ export interface ResolvedBudget {
 export function budgetFromV1(b: Required<BudgetV1>): ResolvedBudget {
   return {
     maxWorkerCalls: b.max_worker_calls,
-    maxReplans: b.max_replans,
     maxRepairAttempts: b.max_repair_attempts,
     maxParallelism: b.max_parallelism,
     wallTimeMs: b.wall_time_ms,
@@ -27,7 +25,6 @@ export function budgetFromV1(b: Required<BudgetV1>): ResolvedBudget {
 
 export class BudgetTracker {
   private workerCallsUsed = 0;
-  private replansUsed = 0;
   /** Per-gate repair attempts — keyed by gate ID, never reset by fingerprint changes */
   private repairAttemptsPerGate = new Map<string, number>();
   private activeSlots = 0;
@@ -37,13 +34,11 @@ export class BudgetTracker {
   /** Returns a snapshot of current consumption. */
   snapshot(): {
     workerCalls: number;
-    replans: number;
     activeSlots: number;
     repairAttempts: Map<string, number>;
   } {
     return {
       workerCalls: this.workerCallsUsed,
-      replans: this.replansUsed,
       activeSlots: this.activeSlots,
       repairAttempts: new Map(this.repairAttemptsPerGate),
     };
@@ -55,10 +50,6 @@ export class BudgetTracker {
 
   get workerCallsRemaining(): number {
     return this.budget.maxWorkerCalls - this.workerCallsUsed;
-  }
-
-  get replansRemaining(): number {
-    return this.budget.maxReplans - this.replansUsed;
   }
 
   /** Atomically reserve one worker call slot. Returns false if budget exhausted. */
@@ -92,21 +83,14 @@ export class BudgetTracker {
     return this.workerCallsUsed < this.budget.maxWorkerCalls;
   }
 
-  /** Consume one replan. Returns false if exhausted. */
-  consumeReplan(): boolean {
-    if (this.replansUsed >= this.budget.maxReplans) return false;
-    this.replansUsed++;
-    return true;
-  }
-
   /**
-   * Consume one repair attempt for a gate.
+   * Consume one of the `limit` repair attempts of a gate.
    * Repair budgets are per-gate absolute counters that NEVER reset by fingerprint.
    * Returns false if the gate has exhausted its repair budget.
    */
-  consumeRepairAttempt(gateId: string): boolean {
+  consumeRepairAttempt(gateId: string, limit: number): boolean {
     const used = this.repairAttemptsPerGate.get(gateId) ?? 0;
-    if (used >= this.budget.maxRepairAttempts) return false;
+    if (used >= limit) return false;
     this.repairAttemptsPerGate.set(gateId, used + 1);
     return true;
   }

@@ -2,6 +2,7 @@ import { GitRepository } from "./git-repository.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { inspectPatchForSecrets } from "../artifacts/redaction.js";
+import { BridgeError } from "../errors.js";
 
 export class PatchIntegrator {
   constructor(private readonly worktreePath: string) {}
@@ -14,11 +15,10 @@ export class PatchIntegrator {
     // Fail-closed secret check: never apply patches containing secrets (before any disk write)
     const secretCheck = inspectPatchForSecrets(patchContent);
     if (!secretCheck.safe) {
-      const err = new Error(
+      throw new BridgeError(
+        "POLICY_DENIED",
         `POLICY_DENIED: ${secretCheck.reason ?? "Patch contains detected secrets. Integration rejected for security."}`,
       );
-      (err as any).code = "POLICY_DENIED";
-      throw err;
     }
 
     const repo = new GitRepository(this.worktreePath);
@@ -27,11 +27,10 @@ export class PatchIntegrator {
     // Refuse to apply to a dirty workspace so rollback (reset/clean) never destroys pre-existing uncommitted data.
     const isDirty = await repo.checkDirty();
     if (isDirty) {
-      const err = new Error(
+      throw new BridgeError(
+        "WORKSPACE_DIRTY",
         "WORKSPACE_DIRTY: Cannot apply patch to dirty workspace. PatchIntegrator requires a clean dedicated worktree to prevent accidental data loss.",
       );
-      (err as any).code = "WORKSPACE_DIRTY";
-      throw err;
     }
 
     const patchPath = path.join(

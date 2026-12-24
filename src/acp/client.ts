@@ -2,6 +2,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { unlinkSync } from "node:fs";
 import path from "node:path";
+import type * as z from "zod/v4";
+import { errorCode } from "../errors.js";
 import { filterHostSessionEnv } from "../process.js";
 import { version as pkgVersion } from "../version.js";
 import {
@@ -9,13 +11,17 @@ import {
   AcpRpcError,
   NdjsonLineParser,
   RPC_METHOD_NOT_FOUND,
+  acpInitializeResultSchema,
+  acpNewSessionResultSchema,
+  acpReopenedSessionResultSchema,
+  acpSessionPromptResultSchema,
   asRecord,
   cancelPermissionOutcome,
   isAuthRequiredError,
-  isJsonRpcErrorResponse,
   isJsonRpcNotification,
   isJsonRpcRequest,
   isJsonRpcResponse,
+  readJsonRpcError,
   resolveAcpTempSubdir,
   selectPermissionOutcome,
   serializeJsonRpc,
@@ -23,10 +29,11 @@ import {
   type AcpClientInfo,
   type AcpInitializeResult,
   type AcpMode,
+  type AcpNewSessionResult,
   type AcpRequestPermissionParams,
   type AcpRequestPermissionResult,
   type AcpSessionPromptResult,
-  type AcpSessionResult,
+  type AcpReopenedSessionResult,
   type JsonRpcId,
 } from "./protocol.js";
 
@@ -177,7 +184,7 @@ function killTree(child: ChildProcess, signal: NodeJS.Signals): void {
       process.kill(-child.pid, signal);
     }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
+    if (errorCode(error) !== "ESRCH") {
       try {
         child.kill(signal);
       } catch {
@@ -469,15 +476,15 @@ export class AcpClient {
         name: "agy-orch-mcp",
         version: pkgVersion,
       };
-      const result = (await this.request(
+      const result = await this.requestParsed(
         "initialize",
         {
           protocolVersion: ACP_PROTOCOL_VERSION,
           clientCapabilities: {},
           clientInfo,
         },
-        this.controlTimeoutMs,
-      )) as AcpInitializeResult;
+        acpInitializeResultSchema,
+      );
       this.initializeResult = result;
       this.connected = true;
       return result;
@@ -494,56 +501,53 @@ export class AcpClient {
   async sessionNew(params: {
     cwd: string;
     additionalDirectories?: string[];
-  }): Promise<AcpSessionResult> {
-    return this.withAuthRecovery(
-      async () =>
-        (await this.request(
-          "session/new",
-          {
-            cwd: params.cwd,
-            mcpServers: [],
-            ...(params.additionalDirectories?.length
-              ? { additionalDirectories: params.additionalDirectories }
-              : {}),
-          },
-          this.controlTimeoutMs,
-        )) as AcpSessionResult,
+  }): Promise<AcpNewSessionResult> {
+    return this.withAuthRecovery(() =>
+      this.requestParsed(
+        "session/new",
+        {
+          cwd: params.cwd,
+          mcpServers: [],
+          ...(params.additionalDirectories?.length
+            ? { additionalDirectories: params.additionalDirectories }
+            : {}),
+        },
+        acpNewSessionResultSchema,
+      ),
     );
   }
 
   async sessionResume(params: {
     sessionId: string;
     cwd: string;
-  }): Promise<AcpSessionResult> {
-    return this.withAuthRecovery(
-      async () =>
-        (await this.request(
-          "session/resume",
-          {
-            sessionId: params.sessionId,
-            cwd: params.cwd,
-            mcpServers: [],
-          },
-          this.controlTimeoutMs,
-        )) as AcpSessionResult,
+  }): Promise<AcpReopenedSessionResult> {
+    return this.withAuthRecovery(() =>
+      this.requestParsed(
+        "session/resume",
+        {
+          sessionId: params.sessionId,
+          cwd: params.cwd,
+          mcpServers: [],
+        },
+        acpReopenedSessionResultSchema,
+      ),
     );
   }
 
   async sessionLoad(params: {
     sessionId: string;
     cwd: string;
-  }): Promise<AcpSessionResult> {
-    return this.withAuthRecovery(
-      async () =>
-        (await this.request(
-          "session/load",
-          {
-            sessionId: params.sessionId,
-            cwd: params.cwd,
-            mcpServers: [],
-          },
-          this.controlTimeoutMs,
-        )) as AcpSessionResult,
+  }): Promise<AcpReopenedSessionResult> {
+    return this.withAuthRecovery(() =>
+      this.requestParsed(
+        "session/load",
+        {
+          sessionId: params.sessionId,
+          cwd: params.cwd,
+          mcpServers: [],
+        },
+        acpReopenedSessionResultSchema,
+      ),
     );
   }
 
@@ -584,14 +588,15 @@ export class AcpClient {
     text: string,
     opts: { timeoutMs?: number } = {},
   ): Promise<AcpSessionPromptResult> {
-    return (await this.request(
+    return this.requestParsed(
       "session/prompt",
       {
         sessionId,
         prompt: [{ type: "text", text }],
       },
+      acpSessionPromptResultSchema,
       opts.timeoutMs ?? 0,
-    )) as AcpSessionPromptResult;
+    );
   }
 
   /**
@@ -599,6 +604,29 @@ export class AcpClient {
    */
   sessionCancel(sessionId: string): void {
     this.notify("session/cancel", { sessionId });
+  }
+
+  private async requestParsed<S extends z.ZodType>(
+    method: string,
+    params: unknown,
+    schema: S,
+    timeoutMs = this.controlTimeoutMs,
+  ): Promise<z.output<S>> {
+    const parsed = schema.safeParse(
+      await this.request(method, params, timeoutMs),
+    );
+    if (parsed.success) return parsed.data;
+    const issues = parsed.error.issues
+      .map((issue) => [...issue.path, issue.message].join(": "))
+      .join("; ");
+    throw new AcpTransportError(
+      `agy acp returned an invalid ${method} result (${issues})`,
+      {
+        exitCode: this.exitCode,
+        signal: this.exitSignal,
+        stderr: this.stderrTail,
+      },
+    );
   }
 
   request(
@@ -850,17 +878,18 @@ export class AcpClient {
       this.pending.delete(message.id);
       if (pending.timer) clearTimeout(pending.timer);
 
-      if (isJsonRpcErrorResponse(message)) {
+      const error = readJsonRpcError(message);
+      if (error) {
         pending.reject(
           new AcpRpcError(
-            message.error.code,
-            message.error.message,
+            error.code,
+            error.message,
             pending.method,
-            message.error.data,
+            error.data,
           ),
         );
       } else {
-        pending.resolve(message.result);
+        pending.resolve("result" in message ? message.result : undefined);
       }
       return;
     }
@@ -911,7 +940,7 @@ export class AcpClient {
     params: unknown,
   ): Promise<void> {
     if (method === "session/request_permission") {
-      const reqParams = (asRecord(params) ?? {}) as AcpRequestPermissionParams;
+      const reqParams: AcpRequestPermissionParams = asRecord(params) ?? {};
       const sessionId =
         typeof reqParams.sessionId === "string"
           ? reqParams.sessionId

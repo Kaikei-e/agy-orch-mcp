@@ -62,6 +62,7 @@ export function executeFetch(
     startLine: req.start_line,
     maxLines: req.max_lines,
     maxBytes: req.max_bytes,
+    byteOffset: req.byte_offset,
   });
 
   const response: FetchResponseV1 = {
@@ -82,10 +83,11 @@ export function executeFetch(
       total_lines: slice.totalLines,
       bytes_returned: slice.bytesReturned,
       truncated: slice.truncated,
+      next_byte_offset: slice.nextByteOffset,
     },
     content: slice.content,
     notice: slice.truncated
-      ? `Slice truncated. Returned ${slice.linesReturned}/${slice.totalLines} lines (${slice.bytesReturned} bytes). Use start_line/max_lines to paginate.`
+      ? `Slice truncated. Returned ${slice.linesReturned}/${slice.totalLines} lines (${slice.bytesReturned} bytes). Use start_line/max_lines to paginate, or byte_offset ${slice.nextByteOffset} to continue from here.`
       : undefined,
   };
 
@@ -93,7 +95,7 @@ export function executeFetch(
 
   return {
     content: [{ type: "text", text: humanText }],
-    structuredContent: response as unknown as Record<string, unknown>,
+    structuredContent: response as unknown,
     isError: false,
   };
 }

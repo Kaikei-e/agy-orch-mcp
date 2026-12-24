@@ -3,12 +3,7 @@ import { rm } from "node:fs/promises";
 import path from "node:path";
 import { removeIsolatedEnv } from "../isolation.js";
 import { AcpClient, AcpTransportError } from "./client.js";
-import {
-  type AcpAutonomy,
-  type AcpEffort,
-  type AcpMode,
-  type AcpSessionResult,
-} from "./protocol.js";
+import { type AcpAutonomy, type AcpEffort, type AcpMode } from "./protocol.js";
 
 export interface AcpPoolOptions {
   maxConcurrent?: number;
@@ -76,7 +71,6 @@ export interface AcquireSessionResult {
   session: WarmSession;
   reused: boolean;
   resumed: boolean;
-  sessionResult?: AcpSessionResult;
 }
 
 export interface AcpPoolStats {
@@ -325,7 +319,7 @@ export class AcpPool {
           sessionId: params.conversationId,
           cwd: resolvedWorkspace,
         });
-        const sessionId = sessionResult.sessionId || params.conversationId;
+        const sessionId = sessionResult.sessionId ?? params.conversationId;
         const session: WarmSession = {
           sessionId,
           workerKey,
@@ -338,7 +332,7 @@ export class AcpPool {
         };
         this.sessions.set(sessionId.toLowerCase(), session);
         await this.evictExcessWarmSessions(workerKey);
-        return { session, reused: false, resumed: true, sessionResult };
+        return { session, reused: false, resumed: true };
       } catch (error) {
         worker.activeTurns = Math.max(0, worker.activeTurns - 1);
         worker.lastUsedAt = Date.now();
@@ -354,12 +348,7 @@ export class AcpPool {
           ? { additionalDirectories: params.additionalDirectories }
           : {}),
       });
-      const sessionId = sessionResult.sessionId;
-      if (!sessionId) {
-        throw new AcpTransportError(
-          "agy acp session/new did not return a sessionId",
-        );
-      }
+      const { sessionId } = sessionResult;
       const session: WarmSession = {
         sessionId,
         workerKey,
@@ -372,7 +361,7 @@ export class AcpPool {
       };
       this.sessions.set(sessionId.toLowerCase(), session);
       await this.evictExcessWarmSessions(workerKey);
-      return { session, reused: false, resumed: false, sessionResult };
+      return { session, reused: false, resumed: false };
     } catch (error) {
       worker.activeTurns = Math.max(0, worker.activeTurns - 1);
       worker.lastUsedAt = Date.now();
@@ -770,16 +759,6 @@ export class AcpPool {
       },
     });
 
-    const entry: WorkerEntry = {
-      key: workerKey,
-      autonomy: params.autonomy,
-      client,
-      ready: undefined as unknown as Promise<AcpClient>,
-      workerEnvDir: params.workerEnvDir,
-      connecting: true,
-      activeTurns: 1,
-      lastUsedAt: Date.now(),
-    };
     const ready = client
       .connect()
       .then(
@@ -794,7 +773,16 @@ export class AcpPool {
       .finally(() => {
         entry.connecting = false;
       });
-    (entry as { ready: Promise<AcpClient> }).ready = ready;
+    const entry: WorkerEntry = {
+      key: workerKey,
+      autonomy: params.autonomy,
+      client,
+      ready,
+      workerEnvDir: params.workerEnvDir,
+      connecting: true,
+      activeTurns: 1,
+      lastUsedAt: Date.now(),
+    };
     this.workers.set(workerKey, entry);
     // Workers are per workspace, so one-shot workspaces such as batch
     // worktrees would otherwise each hold an idle agy process until the sweep.

@@ -276,9 +276,7 @@ function parseInputEvents(
     if (l === "") return null;
     try {
       const p = JSON.parse(l);
-      return p && typeof p === "object" && !Array.isArray(p)
-        ? (p as Record<string, unknown>)
-        : null;
+      return p && typeof p === "object" && !Array.isArray(p) ? p : null;
     } catch {
       return null;
     }

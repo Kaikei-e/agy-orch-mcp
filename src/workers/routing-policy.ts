@@ -239,18 +239,8 @@ export function resolveWorkerModel(
     };
   }
 
-  // Check optional tier model fields via local cast if extended config is present
-  const extendedConfig = config as BridgeConfig & {
-    tierModels?: Record<WorkerTier, string>;
-    fastModel?: string;
-    reasoningModel?: string;
-  };
-
   const configuredTierModel =
-    extendedConfig.tierModels?.[tier] ??
-    (tier === "fast"
-      ? extendedConfig.fastModel
-      : extendedConfig.reasoningModel);
+    tier === "fast" ? config.fastModel : config.reasoningModel;
 
   if (configuredTierModel && configuredTierModel.trim()) {
     const model = configuredTierModel.trim();

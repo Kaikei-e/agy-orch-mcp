@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { errorCode } from "./errors.js";
 
 export interface ProcessResult {
   stdout: string;
@@ -78,7 +79,7 @@ function killTree(child: ChildProcess, signal: NodeJS.Signals): void {
       process.kill(-child.pid, signal);
     }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ESRCH") child.kill(signal);
+    if (errorCode(error) !== "ESRCH") child.kill(signal);
   }
 }
 

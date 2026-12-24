@@ -15,7 +15,7 @@ export function loadPermissionRules(settingsPath?: string): PermissionRules {
     settingsPath ??
     path.join(os.homedir(), ".gemini", "antigravity-cli", "settings.json");
   try {
-    const parsed = JSON.parse(readFileSync(target, "utf8")) as unknown;
+    const parsed: unknown = JSON.parse(readFileSync(target, "utf8"));
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return { allow: [], deny: [] };
     }
@@ -68,7 +68,7 @@ export function splitUnquotedOperators(input: string): string[] {
   let inDouble = false;
 
   for (let i = 0; i < input.length; i++) {
-    const ch = input[i]!;
+    const ch = input[i];
     if (inSingle) {
       if (ch === "'") inSingle = false;
       current += ch;
@@ -76,7 +76,7 @@ export function splitUnquotedOperators(input: string): string[] {
     }
     if (inDouble) {
       if (ch === "\\" && i + 1 < input.length) {
-        current += ch + input[i + 1]!;
+        current += ch + input[i + 1];
         i++;
         continue;
       }
@@ -85,7 +85,7 @@ export function splitUnquotedOperators(input: string): string[] {
       continue;
     }
     if (ch === "\\" && i + 1 < input.length) {
-      current += ch + input[i + 1]!;
+      current += ch + input[i + 1];
       i++;
       continue;
     }
@@ -141,7 +141,7 @@ function firstCommandWord(candidate: string): string | undefined {
     if (token === "env") {
       i++;
       while (i < tokens.length && tokens[i]!.startsWith("-")) {
-        const flag = tokens[i]!;
+        const flag = tokens[i];
         i++;
         if (flag === "--") break;
         if (
@@ -159,7 +159,7 @@ function firstCommandWord(candidate: string): string | undefined {
     if (token === "timeout") {
       i++;
       while (i < tokens.length && tokens[i]!.startsWith("-")) {
-        const flag = tokens[i]!;
+        const flag = tokens[i];
         i++;
         if (flag === "--") break;
         if (
@@ -178,7 +178,7 @@ function firstCommandWord(candidate: string): string | undefined {
     if (token === "nohup") {
       i++;
       while (i < tokens.length && tokens[i]!.startsWith("-")) {
-        const flag = tokens[i]!;
+        const flag = tokens[i];
         i++;
         if (flag === "--") break;
       }
@@ -187,7 +187,7 @@ function firstCommandWord(candidate: string): string | undefined {
     if (token === "nice") {
       i++;
       while (i < tokens.length && tokens[i]!.startsWith("-")) {
-        const flag = tokens[i]!;
+        const flag = tokens[i];
         i++;
         if (flag === "--") break;
         if ((flag === "-n" || flag === "--adjustment") && i < tokens.length) {

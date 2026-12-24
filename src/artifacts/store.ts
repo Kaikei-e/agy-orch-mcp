@@ -22,8 +22,8 @@ function isPidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
-  } catch (err: any) {
-    return err.code === "EPERM";
+  } catch (err) {
+    return errorCode(err) === "EPERM";
   }
 }
 
@@ -38,8 +38,9 @@ function syncSleep(ms: number): void {
   }
 }
 import type { ArtifactKind, ArtifactMetadata } from "../domain/artifact.js";
-import type { ArtifactSelector, RunManifestV1 } from "../domain/ir.js";
+import { runManifestSchema, type RunManifestV1 } from "../domain/ir.js";
 import { DEFAULT_SERVER_LIMITS, type ServerLimits } from "../domain/limits.js";
+import { BridgeError, errorCode } from "../errors.js";
 import { createInitialManifest, updateManifestArtifact } from "./manifest.js";
 import { inspectPatchForSecrets, redactSecrets } from "./redaction.js";
 import { resolveSafePath } from "../validation/paths.js";
@@ -71,6 +72,8 @@ export interface ArtifactSliceResult {
   totalLines: number;
   bytesReturned: number;
   truncated: boolean;
+  /** Where the next slice starts when this one is truncated. */
+  nextByteOffset?: number;
 }
 
 export class ArtifactStore {
@@ -124,8 +127,8 @@ export class ArtifactStore {
           // write failure shouldn't invalidate lock acquisition
         }
         return fd;
-      } catch (err: any) {
-        if (err.code === "EEXIST") {
+      } catch (err) {
+        if (errorCode(err) === "EEXIST") {
           attempts++;
           try {
             const content = readFileSync(lockPath, "utf8");
@@ -135,11 +138,10 @@ export class ArtifactStore {
 
             if (!Number.isNaN(pid) && isPidAlive(pid)) {
               // Known LIVE owner lock: fail promptly with explicit BUSY error rather than blocking the event loop
-              const busyErr = new Error(
+              throw new BridgeError(
+                "BUSY",
                 `BUSY: Resource is locked by active process PID ${pid} for ${targetPath}`,
               );
-              (busyErr as any).code = "BUSY";
-              throw busyErr;
             }
 
             if (!Number.isNaN(pid) && !isPidAlive(pid)) {
@@ -166,12 +168,12 @@ export class ArtifactStore {
                 continue;
               }
             } catch {}
-          } catch (readErr: any) {
-            if (readErr.code === "BUSY") {
+          } catch (readErr) {
+            if (errorCode(readErr) === "BUSY") {
               throw readErr;
             }
             // If lock was deleted between openSync and readFileSync, immediately retry
-            if (readErr.code === "ENOENT") {
+            if (errorCode(readErr) === "ENOENT") {
               continue;
             }
           }
@@ -181,11 +183,10 @@ export class ArtifactStore {
         }
       }
     }
-    const err = new Error(
+    throw new BridgeError(
+      "LOCK_FAILED",
       `Failed to acquire lock for ${targetPath}: lock contention or malformed lock`,
     );
-    (err as any).code = "LOCK_FAILED";
-    throw err;
   }
 
   private unlockFile(targetPath: string, fd: number): void {
@@ -245,7 +246,8 @@ export class ArtifactStore {
     if (!existsSync(manifestPath)) return null;
     return this.withLock(manifestPath, () => {
       try {
-        return JSON.parse(readFileSync(manifestPath, "utf8")) as RunManifestV1;
+        const json: unknown = JSON.parse(readFileSync(manifestPath, "utf8"));
+        return runManifestSchema.safeParse(json).data ?? null;
       } catch {
         return null;
       }
@@ -271,8 +273,8 @@ export class ArtifactStore {
     try {
       writeFileSync(tmpPath, content, { mode: 0o600 });
       renameSync(tmpPath, targetPath);
-    } catch (err: any) {
-      if (err.code === "ENOSPC") {
+    } catch (err) {
+      if (errorCode(err) === "ENOSPC") {
         throw new Error(`Disk full when writing artifact to ${targetPath}`);
       }
       throw err;
@@ -325,11 +327,10 @@ export class ArtifactStore {
       if (options.kind === "patch") {
         const check = inspectPatchForSecrets(options.content);
         if (!check.safe) {
-          const err = new Error(
+          throw new BridgeError(
+            "POLICY_DENIED",
             `POLICY_DENIED: ${check.reason ?? "Patch contains detected secrets. Redaction would corrupt diff; rejected for security."}`,
           );
-          (err as any).code = "POLICY_DENIED";
-          throw err;
         }
         finalContent = options.content;
       } else {
@@ -348,10 +349,12 @@ export class ArtifactStore {
     const manifestPath = path.join(runDir, "manifest.json");
 
     // We update manifest and write artifact under the manifest lock to ensure atomic byte accounting
-    let metadata: ArtifactMetadata;
-    this.withLock(manifestPath, () => {
-      const manifestStr = readFileSync(manifestPath, "utf8");
-      const manifest = JSON.parse(manifestStr) as RunManifestV1;
+    return this.withLock(manifestPath, () => {
+      const json: unknown = JSON.parse(readFileSync(manifestPath, "utf8"));
+      const manifest = runManifestSchema.safeParse(json).data;
+      if (!manifest) {
+        throw new Error(`Invalid manifest for run ${options.runId}`);
+      }
 
       const currentRunBytes =
         manifest.artifacts.reduce((acc, a) => acc + a.byte_size, 0) + byteSize;
@@ -369,7 +372,7 @@ export class ArtifactStore {
 
       const artifactId =
         options.id ?? `art_${options.kind}_${randomUUID().slice(0, 8)}`;
-      metadata = {
+      const metadata: ArtifactMetadata = {
         id: artifactId,
         kind: options.kind,
         byte_size: byteSize,
@@ -388,15 +391,11 @@ export class ArtifactStore {
 
       updateManifestArtifact(manifest, metadata);
       this.atomicWriteFile(manifestPath, JSON.stringify(manifest, null, 2));
+      return metadata;
     });
-
-    return metadata!;
   }
 
-  resolveSelector(
-    runId: string,
-    selector: ArtifactSelector,
-  ): ArtifactMetadata | null {
+  resolveSelector(runId: string, selector: string): ArtifactMetadata | null {
     const manifest = this.loadManifest(runId);
     if (!manifest) return null;
 
@@ -522,7 +521,9 @@ export class ArtifactStore {
     const decoder = new StringDecoder("utf8");
     let text = decoder.write(sliceBuffer) + decoder.end();
 
-    const lines = text.split(/\r?\n/);
+    // Lines at even indexes, their separators at odd ones.
+    const parts = text.split(/(\r?\n)/);
+    const lines = parts.filter((_, i) => i % 2 === 0);
     const totalLines = lines.length;
 
     const startLine = Math.max(1, options.startLine ?? 1);
@@ -556,6 +557,17 @@ export class ArtifactStore {
       selectedLines = content.split(/\r?\n/);
     }
 
+    let nextByteOffset: number | undefined;
+    if (truncated) {
+      const lastIndex = startIndex + selectedLines.length - 1;
+      const lastLine = selectedLines.at(-1) ?? "";
+      const consumed =
+        lastLine === lines[lastIndex]
+          ? parts.slice(0, 2 * lastIndex + 2).join("")
+          : parts.slice(0, 2 * lastIndex).join("") + lastLine;
+      nextByteOffset = byteOffset + Buffer.byteLength(consumed, "utf8");
+    }
+
     return {
       content,
       startLine,
@@ -563,6 +575,7 @@ export class ArtifactStore {
       totalLines,
       bytesReturned,
       truncated,
+      nextByteOffset,
     };
   }
 }

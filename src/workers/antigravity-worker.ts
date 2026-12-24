@@ -100,8 +100,12 @@ function sumUsage(
 }
 
 export function buildResumePrompt(runResult: RunResult): string {
+  const stopped =
+    runResult.status === "TIMEOUT"
+      ? "Your previous turn was cut off by the 15-minute turn cap."
+      : "Your previous turn stopped before it finished.";
   const sections: string[] = [
-    "Your previous turn was cut off by the 15-minute turn cap. Continue the same task in the same worktree.",
+    `${stopped} Continue the same task in the same worktree.`,
   ];
 
   const verified = (runResult.verifiedOutputs ?? []).slice(-10);
@@ -372,9 +376,13 @@ export class AntigravityWorker implements WorkerAdapter {
           };
         }
 
-        if (runResult.status === "TIMEOUT") {
+        if (runResult.status === "TIMEOUT" || runResult.resumable === true) {
+          const failureClass =
+            runResult.status === "TIMEOUT"
+              ? "WORKER_TIMEOUT"
+              : "INTERNAL_ERROR";
           if (runResult.resumable === true && runResult.conversationId) {
-            if (request.resume?.consume() === true) {
+            if (request.resume?.consume(failureClass) === true) {
               currentConversationId = runResult.conversationId;
               currentPrompt = buildResumePrompt(runResult);
               continue;
@@ -386,7 +394,7 @@ export class AntigravityWorker implements WorkerAdapter {
               stdout: rawStdout,
               stderr: rawStderr,
               exitCode: runResult.exitCode ?? undefined,
-              failureClass: "WORKER_TIMEOUT",
+              failureClass,
               conversationId,
               model: modelResolution.model,
               message: `${baseMsg}; resume budget exhausted after ${turns} turns`,
@@ -400,7 +408,7 @@ export class AntigravityWorker implements WorkerAdapter {
             stdout: rawStdout,
             stderr: rawStderr,
             exitCode: runResult.exitCode ?? undefined,
-            failureClass: "WORKER_TIMEOUT",
+            failureClass,
             conversationId,
             model: modelResolution.model,
             message:

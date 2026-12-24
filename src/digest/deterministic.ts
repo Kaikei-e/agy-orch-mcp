@@ -1,10 +1,10 @@
 import type { ArtifactStore } from "../artifacts/store.js";
 import type {
   BatchResponseV1,
-  FailureClass,
   GateResultV1,
   TaskResultV1,
 } from "../domain/ir.js";
+import { BridgeError } from "../errors.js";
 import { estimateTokenCount } from "./token-budget.js";
 
 export interface BuildDigestParams {
@@ -13,57 +13,73 @@ export interface BuildDigestParams {
   summary: string;
   tasks: TaskResultV1[];
   gates?: GateResultV1[];
-  unresolved?: Array<{
-    code: FailureClass;
-    message: string;
-    task_id?: string;
-    gate_id?: string;
-    host_decision_required: boolean;
-  }>;
+  unresolved?: BatchResponseV1["unresolved"];
   budget_adjustments?: BatchResponseV1["budget_adjustments"];
   metrics: BatchResponseV1["metrics"];
   maxTokens?: number;
 }
 
+/** The digest is saved, but no response within `max_tokens` can carry it. */
+export class CapacityExceededError extends BridgeError {
+  readonly run_id: string;
+  readonly recovery_pointer: BatchResponseV1["recovery_pointer"];
+  readonly estimated_tokens: number;
+  readonly max_tokens: number;
+
+  constructor(details: {
+    runId: string;
+    recoveryPointer: BatchResponseV1["recovery_pointer"];
+    estimatedTokens: number;
+    maxTokens: number;
+  }) {
+    super(
+      "CAPACITY_EXCEEDED",
+      `CAPACITY_EXCEEDED: Minimal digest skeleton (${details.estimatedTokens} tokens) exceeds budget limit (${details.maxTokens} tokens) for run ${details.runId}`,
+    );
+    this.name = "CapacityExceededError";
+    this.run_id = details.runId;
+    this.recovery_pointer = details.recoveryPointer;
+    this.estimated_tokens = details.estimatedTokens;
+    this.max_tokens = details.maxTokens;
+  }
+}
+
 export function estimateMinimalDigestTokens(params: BuildDigestParams): number {
-  const minimalTasks = params.tasks.map((t) => {
-    const minT: Record<string, unknown> = {
-      id: t.id ?? (t as any).task_id,
-      status: t.status,
-      attempts: t.attempts ?? 1,
-      worker_tier: t.worker_tier ?? "fast",
-      changed_files: [],
-    };
-    if (t.error) minT.error = "... (omitted)";
-    return minT;
-  });
-
-  const minimalGates = (params.gates ?? []).map((g) => {
-    const minG: Record<string, unknown> = {
-      id: g.id ?? (g as any).gate_id,
-      status: g.status,
-      duration_ms: g.duration_ms ?? 0,
-      failing_tests: [],
-    };
-    if (g.exit_code !== undefined) minG.exit_code = g.exit_code;
-    if (g.error) minG.error = "... (omitted)";
-    return minG;
-  });
-
-  const minimalUnresolved = (params.unresolved ?? []).slice(0, 2).map((u) => ({
-    code: u.code,
-    message:
-      u.message.length > 30
-        ? u.message.slice(0, 30) + "... [trimmed]"
-        : u.message,
-    ...(u.task_id ? { task_id: u.task_id } : {}),
-    ...(u.gate_id ? { gate_id: u.gate_id } : {}),
-    host_decision_required: u.host_decision_required,
+  const minimalTasks = params.tasks.map((t): TaskResultV1 => ({
+    id: t.id,
+    status: t.status,
+    attempts: t.attempts,
+    worker_tier: t.worker_tier,
+    changed_files: [],
+    ...(t.error ? { error: "... (omitted)" } : {}),
   }));
-  if ((params.unresolved ?? []).length > 2) {
+
+  const minimalGates = (params.gates ?? []).map((g): GateResultV1 => ({
+    id: g.id,
+    status: g.status,
+    duration_ms: g.duration_ms,
+    failing_tests: [],
+    ...(g.exit_code !== undefined ? { exit_code: g.exit_code } : {}),
+    ...(g.error ? { error: "... (omitted)" } : {}),
+  }));
+
+  const unresolved = params.unresolved ?? [];
+  const minimalUnresolved = unresolved
+    .slice(0, 2)
+    .map((u): BatchResponseV1["unresolved"][number] => ({
+      code: u.code,
+      message:
+        u.message.length > 30
+          ? u.message.slice(0, 30) + "... [trimmed]"
+          : u.message,
+      ...(u.task_id ? { task_id: u.task_id } : {}),
+      ...(u.gate_id ? { gate_id: u.gate_id } : {}),
+      host_decision_required: u.host_decision_required,
+    }));
+  if (unresolved.length > 2) {
     minimalUnresolved.push({
       code: "INTERNAL_ERROR",
-      message: `... (${(params.unresolved ?? []).length - 2} more errors omitted)`,
+      message: `... (${unresolved.length - 2} more errors omitted)`,
       host_decision_required: true,
     });
   }
@@ -73,9 +89,9 @@ export function estimateMinimalDigestTokens(params: BuildDigestParams): number {
     run_id: params.runId,
     status: params.status,
     summary: params.status,
-    tasks: minimalTasks as any,
-    gates: minimalGates as any,
-    unresolved: minimalUnresolved as any,
+    tasks: minimalTasks,
+    gates: minimalGates,
+    unresolved: minimalUnresolved,
     artifacts: [],
     metrics: { ...params.metrics },
     recovery_pointer: {
@@ -270,14 +286,14 @@ export function buildDeterministicDigest(
       if (g.failing_tests && g.failing_tests.length > 3) {
         const omitted = g.failing_tests.length - 3;
         g.failing_tests = g.failing_tests.slice(0, 3);
-        (g as any).omitted_tests_count = omitted;
+        g.omitted_tests_count = omitted;
       }
     }
     for (const t of boundedResponse.tasks) {
       if (t.changed_files && t.changed_files.length > 3) {
         const omitted = t.changed_files.length - 3;
         t.changed_files = t.changed_files.slice(0, 3);
-        (t as any).omitted_files_count = omitted;
+        t.omitted_files_count = omitted;
       }
     }
     humanContent = formatBatchSummary(boundedResponse);
@@ -303,15 +319,15 @@ export function buildDeterministicDigest(
         t.error = "... (omitted to save budget)";
       }
       if (t.changed_files && t.changed_files.length > 0) {
-        (t as any).omitted_files_count =
-          ((t as any).omitted_files_count ?? 0) + t.changed_files.length;
+        t.omitted_files_count =
+          (t.omitted_files_count ?? 0) + t.changed_files.length;
         t.changed_files = [];
       }
     }
     for (const g of boundedResponse.gates) {
       if (g.failing_tests && g.failing_tests.length > 0) {
-        (g as any).omitted_tests_count =
-          ((g as any).omitted_tests_count ?? 0) + g.failing_tests.length;
+        g.omitted_tests_count =
+          (g.omitted_tests_count ?? 0) + g.failing_tests.length;
         g.failing_tests = [];
       }
     }
@@ -344,23 +360,23 @@ export function buildDeterministicDigest(
   if (totalPayloadTokens > maxTokens) {
     // Stage 5: Hard cap enforcement - preserve all tasks/gates with status & exit codes, compact strings
     for (const t of boundedResponse.tasks) {
-      delete (t as any).stdout_artifact_id;
-      delete (t as any).stderr_artifact_id;
-      delete (t as any).patch_artifact_id;
+      delete t.stdout_artifact_id;
+      delete t.stderr_artifact_id;
+      delete t.patch_artifact_id;
       if (t.error) {
         t.error = "... (omitted)";
       }
       t.changed_files = [];
-      delete (t as any).omitted_files_count;
+      delete t.omitted_files_count;
     }
     for (const g of boundedResponse.gates) {
-      delete (g as any).stdout_artifact_id;
-      delete (g as any).stderr_artifact_id;
+      delete g.stdout_artifact_id;
+      delete g.stderr_artifact_id;
       if (g.error) {
         g.error = "... (omitted)";
       }
       g.failing_tests = [];
-      delete (g as any).omitted_tests_count;
+      delete g.omitted_tests_count;
     }
     // Aggregate unresolved if many
     if (boundedResponse.unresolved.length > 2) {
@@ -396,21 +412,12 @@ export function buildDeterministicDigest(
   }
 
   if (totalPayloadTokens > maxTokens) {
-    const err = new Error(
-      `CAPACITY_EXCEEDED: Minimal digest skeleton (${totalPayloadTokens} tokens) exceeds budget limit (${maxTokens} tokens) for run ${params.runId}`,
-    ) as Error & {
-      code: string;
-      run_id: string;
-      recovery_pointer: BatchResponseV1["recovery_pointer"];
-      estimated_tokens: number;
-      max_tokens: number;
-    };
-    err.code = "CAPACITY_EXCEEDED";
-    err.run_id = params.runId;
-    err.recovery_pointer = fullResponse.recovery_pointer;
-    err.estimated_tokens = totalPayloadTokens;
-    err.max_tokens = maxTokens;
-    throw err;
+    throw new CapacityExceededError({
+      runId: params.runId,
+      recoveryPointer: fullResponse.recovery_pointer,
+      estimatedTokens: totalPayloadTokens,
+      maxTokens,
+    });
   }
 
   boundedResponse.metrics.digest_tokens_estimated = totalPayloadTokens;

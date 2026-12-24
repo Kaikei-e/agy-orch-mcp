@@ -186,20 +186,14 @@ function isExecuteTool(state: ToolCallState): boolean {
   return false;
 }
 
-function applyOptionalField<K extends keyof ToolCallState>(
+function applyTextField(
   target: ToolCallState,
-  key: K,
+  key: "title" | "kind" | "name" | "status",
   update: Record<string, unknown>,
-  sourceKey: string,
 ): void {
-  if (!(sourceKey in update)) return;
-  const value = update[sourceKey];
-  if (value === undefined) return;
-  if (value === null) {
-    delete target[key];
-    return;
-  }
-  (target as unknown as Record<string, unknown>)[key as string] = value;
+  const value = update[key];
+  if (value === null) delete target[key];
+  else if (typeof value === "string") target[key] = value;
 }
 
 /**
@@ -270,9 +264,8 @@ export class AcpLedger {
   }
 
   pushPromptResult(result: AcpSessionPromptResult): void {
-    const usage = asRecord(result.usage);
-    if (usage) {
-      this.promptUsage = { ...usage };
+    if (result.usage) {
+      this.promptUsage = { ...result.usage };
     }
   }
 
@@ -520,12 +513,14 @@ export class AcpLedger {
     }
 
     // ACP upsert semantics: omitted fields persist; `null` resets; arrays replace wholesale.
-    applyOptionalField(state, "title", update, "title");
-    applyOptionalField(state, "kind", update, "kind");
-    applyOptionalField(state, "name", update, "name");
-    applyOptionalField(state, "status", update, "status");
-    applyOptionalField(state, "rawInput", update, "rawInput");
-    applyOptionalField(state, "rawOutput", update, "rawOutput");
+    applyTextField(state, "title", update);
+    applyTextField(state, "kind", update);
+    applyTextField(state, "name", update);
+    applyTextField(state, "status", update);
+    if (update.rawInput !== undefined)
+      state.rawInput = update.rawInput ?? undefined;
+    if (update.rawOutput !== undefined)
+      state.rawOutput = update.rawOutput ?? undefined;
 
     if ("content" in update && update.content !== undefined) {
       if (update.content === null) {

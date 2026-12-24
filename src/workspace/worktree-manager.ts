@@ -3,6 +3,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { GitRepository } from "./git-repository.js";
+import { BridgeError } from "../errors.js";
 
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 
@@ -213,11 +214,10 @@ export class WorktreeManager {
     options?: { signal?: AbortSignal },
   ): Promise<void> {
     if (!this.isOwned(worktreePath)) {
-      const err = new Error(
+      throw new BridgeError(
+        "UNOWNED_PATH",
         `UNOWNED_PATH: Refusing to remove path not owned by this WorktreeManager: "${worktreePath}"`,
       );
-      (err as unknown as { code: string }).code = "UNOWNED_PATH";
-      throw err;
     }
 
     // Attempt git worktree remove serialized per repository
@@ -268,7 +268,10 @@ export class WorktreeManager {
         await this.removeWorktree(wt);
         cleaned.push(wt);
       } catch (err) {
-        failed.push({ path: wt, error: (err as Error).message });
+        failed.push({
+          path: wt,
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
     }
 
