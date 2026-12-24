@@ -8,6 +8,8 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import * as z from "zod/v4";
+import { errorCode } from "../errors.js";
 
 export const ACP_PROTOCOL_VERSION = 1 as const;
 
@@ -73,12 +75,15 @@ export interface AcpInitializeParams {
   clientInfo: AcpClientInfo;
 }
 
-export interface AcpInitializeResult {
-  protocolVersion: number;
-  agentInfo?: { name?: string; version?: string };
-  agentCapabilities?: Record<string, unknown>;
-  authMethods?: unknown[];
-}
+export const acpInitializeResultSchema = z.object({
+  protocolVersion: z.number(),
+  agentInfo: z
+    .object({ name: z.string().optional(), version: z.string().optional() })
+    .optional()
+    .catch(undefined),
+});
+
+export type AcpInitializeResult = z.infer<typeof acpInitializeResultSchema>;
 
 export interface AcpSessionNewParams {
   cwd: string;
@@ -102,31 +107,33 @@ export interface AcpSessionCloseParams {
   sessionId: string;
 }
 
-export interface AcpConfigOptionValue {
-  value: string;
-  name?: string;
-  description?: string;
-}
+/** Mode and model only spare a redundant call, so a malformed one is dropped. */
+const acpSessionStateSchema = z.object({
+  models: z
+    .object({ currentModelId: z.string().optional() })
+    .optional()
+    .catch(undefined),
+  modes: z
+    .object({ currentModeId: z.string().optional() })
+    .optional()
+    .catch(undefined),
+});
 
-export interface AcpConfigOption {
-  id: string;
-  category?: string;
-  currentValue?: string;
-  options?: AcpConfigOptionValue[];
-}
+export const acpNewSessionResultSchema = acpSessionStateSchema.extend({
+  sessionId: z.string().min(1),
+});
 
-export interface AcpSessionResult {
-  sessionId: string;
-  models?: {
-    currentModelId?: string;
-    availableModels?: Array<{ modelId: string; name?: string }>;
-  };
-  modes?: {
-    currentModeId?: string;
-    availableModes?: Array<{ id: string; name?: string; description?: string }>;
-  };
-  configOptions?: AcpConfigOption[];
-}
+export type AcpNewSessionResult = z.infer<typeof acpNewSessionResultSchema>;
+
+/** The client already knows the id here, so ACP lets the agent omit it. */
+export const acpReopenedSessionResultSchema = z.preprocess(
+  (value) => value ?? {},
+  acpSessionStateSchema.extend({ sessionId: z.string().min(1).optional() }),
+);
+
+export type AcpReopenedSessionResult = z.infer<
+  typeof acpReopenedSessionResultSchema
+>;
 
 export interface AcpPromptTextBlock {
   type: "text";
@@ -138,18 +145,24 @@ export interface AcpSessionPromptParams {
   prompt: AcpPromptTextBlock[];
 }
 
-export type AcpStopReason =
-  | "end_turn"
-  | "max_tokens"
-  | "max_turn_requests"
-  | "refusal"
-  | "cancelled"
-  | string;
+export const acpSessionPromptResultSchema = z.object({
+  stopReason: z
+    .enum([
+      "end_turn",
+      "max_tokens",
+      "max_turn_requests",
+      "refusal",
+      "cancelled",
+    ])
+    .optional(),
+  usage: z.record(z.string(), z.unknown()).optional().catch(undefined),
+});
 
-export interface AcpSessionPromptResult {
-  stopReason?: AcpStopReason;
-  usage?: Record<string, unknown>;
-}
+export type AcpSessionPromptResult = z.infer<
+  typeof acpSessionPromptResultSchema
+>;
+
+export type AcpStopReason = NonNullable<AcpSessionPromptResult["stopReason"]>;
 
 export type AcpPermissionOptionKind =
   "allow_once" | "allow_always" | "reject_once" | "reject_always";
@@ -290,13 +303,23 @@ export function isJsonRpcResponse(value: unknown): value is JsonRpcResponse {
   return "result" in obj || "error" in obj;
 }
 
-export function isJsonRpcErrorResponse(
+/** Reads the `error` member of a response; `null` or absent means success. */
+export function readJsonRpcError(
   response: JsonRpcResponse,
-): response is JsonRpcErrorResponse {
-  return (
-    "error" in response &&
-    asRecord((response as { error?: unknown }).error) !== undefined
-  );
+): JsonRpcErrorObject | undefined {
+  const raw: unknown = "error" in response ? response.error : undefined;
+  if (raw === undefined || raw === null) return undefined;
+  const error = asRecord(raw);
+  return {
+    code: typeof error?.code === "number" ? error.code : RPC_INTERNAL_ERROR,
+    message:
+      typeof error?.message === "string"
+        ? error.message
+        : typeof raw === "string"
+          ? raw
+          : JSON.stringify(raw),
+    data: error?.data,
+  };
 }
 
 export function serializeJsonRpc(message: JsonRpcMessage): string {
@@ -470,7 +493,7 @@ function isPidAlive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    return errorCode(error) === "EPERM";
   }
 }
 

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert";
-import { BudgetTracker } from "../dist/runtime/budget-tracker.js";
+import { BudgetTracker, budgetFromV1 } from "../dist/runtime/budget.js";
 import { TaskStateMachine } from "../dist/runtime/state-machine.js";
 import {
   computeFailureFingerprint,
@@ -11,6 +11,7 @@ import {
   findAffectedGateIds,
 } from "../dist/runtime/repair.js";
 import { DEFAULT_SERVER_LIMITS } from "../dist/domain/limits.js";
+import { resolveEffectiveBudget } from "../dist/validation/budget.js";
 
 test("Runtime Budget and Repair Mechanics", async (t) => {
   await t.test(
@@ -18,40 +19,32 @@ test("Runtime Budget and Repair Mechanics", async (t) => {
     () => {
       const limits = {
         ...DEFAULT_SERVER_LIMITS,
-        maxWorkerCalls: 4,
+        maxWorkerCalls: 3,
         maxRepairAttempts: 2,
       };
-      const budget = new BudgetTracker(
-        2,
-        { max_worker_calls: 3, max_repair_attempts: 2 },
-        limits,
-      );
+      const tracker = (requested) =>
+        new BudgetTracker(
+          budgetFromV1(resolveEffectiveBudget(requested, 2, limits).effective),
+        );
 
-      assert.strictEqual(budget.canExecuteWorkerCall(), true);
-      budget.consumeWorkerCall(); // 1
-      budget.consumeWorkerCall(); // 2
-      budget.consumeWorkerCall(); // 3
-      assert.strictEqual(budget.canExecuteWorkerCall(), false);
-      assert.throws(() => budget.consumeWorkerCall(), /BUDGET_EXHAUSTED/);
+      const budget = tracker({ max_worker_calls: 10, max_parallelism: 2 });
+      assert.strictEqual(budget.reserveWorkerCall(), true);
+      assert.strictEqual(budget.reserveWorkerCall(), true);
+      assert.strictEqual(budget.reserveWorkerCall(), false); // both slots busy
+      budget.releaseSlot();
+      assert.strictEqual(budget.reserveWorkerCall(), true);
+      budget.releaseSlot();
+      assert.strictEqual(budget.hasWorkerCallBudget(), false);
+      assert.strictEqual(budget.reserveWorkerCall(), false);
+      assert.strictEqual(budget.consumeWorkerCall(), false);
 
-      // Gate repair budget
-      const repairBudget = new BudgetTracker(
-        2,
-        { max_worker_calls: 10, max_repair_attempts: 2 },
-        limits,
-      );
-      assert.strictEqual(repairBudget.canRepairGate("gate-1"), true);
-      repairBudget.consumeRepair("gate-1"); // attempt 1
-      assert.strictEqual(repairBudget.canRepairGate("gate-1"), true);
-      repairBudget.consumeRepair("gate-1"); // attempt 2
-      assert.strictEqual(repairBudget.canRepairGate("gate-1"), false);
-      assert.throws(
-        () => repairBudget.consumeRepair("gate-1"),
-        /BUDGET_EXHAUSTED/,
-      );
-
-      // Another gate still has its own independent repair budget up to the limit
-      assert.strictEqual(repairBudget.canRepairGate("gate-2"), true);
+      const repair = tracker({ max_repair_attempts: 5 });
+      assert.strictEqual(repair.consumeRepairAttempt("gate-1", 2), true);
+      assert.strictEqual(repair.consumeRepairAttempt("gate-1", 2), true);
+      assert.strictEqual(repair.consumeRepairAttempt("gate-1", 2), false);
+      // Another gate has its own count, and a limit of 0 allows none.
+      assert.strictEqual(repair.consumeRepairAttempt("gate-2", 1), true);
+      assert.strictEqual(repair.consumeRepairAttempt("gate-3", 0), false);
     },
   );
 

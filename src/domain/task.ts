@@ -1,14 +1,21 @@
-export type TaskStatus =
-  | "pending"
-  | "blocked"
-  | "ready"
-  | "running"
-  | "succeeded"
-  | "failed"
-  | "cancelled"
-  | "integrating"
-  | "integrated"
-  | "interrupted";
+import * as z from "zod/v4";
+import type { taskSpecSchema } from "../validation/schema.js";
+import type { FailureClass } from "./failure.js";
+
+export const taskStatusSchema = z.enum([
+  "pending",
+  "blocked",
+  "ready",
+  "running",
+  "succeeded",
+  "failed",
+  "cancelled",
+  "integrating",
+  "integrated",
+  "interrupted",
+]);
+
+export type TaskStatus = z.infer<typeof taskStatusSchema>;
 
 const VALID_TRANSITIONS: Record<TaskStatus, Set<TaskStatus>> = {
   pending: new Set(["blocked", "ready", "cancelled", "interrupted"]),
@@ -27,24 +34,7 @@ export function canTransitionTask(from: TaskStatus, to: TaskStatus): boolean {
   return VALID_TRANSITIONS[from]?.has(to) ?? false;
 }
 
-export interface TaskSpecV1 {
-  id: string;
-  objective: string;
-  after?: string[];
-  scope: {
-    include: string[];
-    exclude?: string[];
-  };
-  owns: string[];
-  acceptance?: string[];
-  worker?: {
-    tier?: "fast" | "reasoning";
-    model?: string;
-    timeout_ms?: number;
-  };
-}
-
-import type { FailureClass } from "./failure.js";
+export type TaskSpecV1 = z.infer<typeof taskSpecSchema>;
 
 export interface TaskResultV1 {
   id: string;
@@ -52,6 +42,7 @@ export interface TaskResultV1 {
   attempts: number;
   worker_tier: "fast" | "reasoning";
   changed_files: string[];
+  omitted_files_count?: number;
   stdout_artifact_id?: string;
   stderr_artifact_id?: string;
   patch_artifact_id?: string;

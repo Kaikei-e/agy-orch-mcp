@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { errorCode } from "./errors.js";
 
 const GH_DENY_ACTIONS: Readonly<Record<string, readonly string[]>> = {
   pr: [
@@ -114,7 +115,7 @@ function tokenizeCommand(commandLine: string): TokenizedCommand {
   const len = commandLine.length;
   let i = 0;
   while (i < len) {
-    const ch = commandLine[i]!;
+    const ch = commandLine[i];
 
     if (quote === "single") {
       if (ch === "'") {
@@ -129,7 +130,7 @@ function tokenizeCommand(commandLine: string): TokenizedCommand {
     if (quote === "double") {
       if (ch === "\\") {
         if (i + 1 < len) {
-          const next = commandLine[i + 1]!;
+          const next = commandLine[i + 1];
           if (next !== "\n") currentWord += next;
           i += 2;
         } else {
@@ -156,7 +157,7 @@ function tokenizeCommand(commandLine: string): TokenizedCommand {
 
     if (ch === "\\") {
       if (i + 1 < len) {
-        const next = commandLine[i + 1]!;
+        const next = commandLine[i + 1];
         if (next !== "\n") {
           inWord = true;
           currentWord += next;
@@ -356,7 +357,7 @@ function stripSegmentWrappers(segment: readonly string[]): StrippedSegment {
     if (word === "timeout") {
       idx++;
       while (idx < len && segment[idx]!.startsWith("-")) {
-        const w = segment[idx]!;
+        const w = segment[idx];
         if (w === "--") {
           idx++;
           break;
@@ -426,7 +427,7 @@ function stripSegmentWrappers(segment: readonly string[]): StrippedSegment {
         segment[idx]!.startsWith("-") &&
         segment[idx] !== "-"
       ) {
-        const w = segment[idx]!;
+        const w = segment[idx];
         if (w === "--") {
           idx++;
           break;
@@ -450,7 +451,7 @@ function stripSegmentWrappers(segment: readonly string[]): StrippedSegment {
     if (word === "xargs" || word.endsWith("/xargs")) {
       idx++;
       while (idx < len && segment[idx]!.startsWith("-")) {
-        const w = segment[idx]!;
+        const w = segment[idx];
         if (w === "--") {
           idx++;
           break;
@@ -485,7 +486,7 @@ function stripSegmentWrappers(segment: readonly string[]): StrippedSegment {
     if (word === "command") {
       idx++;
       while (idx < len && segment[idx]!.startsWith("-")) {
-        const w = segment[idx]!;
+        const w = segment[idx];
         if (w === "--") {
           idx++;
           break;
@@ -502,7 +503,7 @@ function stripSegmentWrappers(segment: readonly string[]): StrippedSegment {
     if (word === "exec") {
       idx++;
       while (idx < len && segment[idx]!.startsWith("-")) {
-        const w = segment[idx]!;
+        const w = segment[idx];
         if (w === "--") {
           idx++;
           break;
@@ -933,7 +934,7 @@ export function guardStatus(
   try {
     raw = readFileSync(hooksPath, "utf8");
   } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return "missing";
+    if (errorCode(err) === "ENOENT") return "missing";
     return "outdated";
   }
 
@@ -1006,7 +1007,7 @@ export function installGuard(
     }
     existingObj = parsed;
   } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+    if (errorCode(err) !== "ENOENT") {
       throw err;
     }
   }
@@ -1039,7 +1040,7 @@ export function uninstallGuard(hooksPath: string): boolean {
     raw = readFileSync(hooksPath, "utf8");
     mode = statSync(hooksPath).mode & 0o777;
   } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+    if (errorCode(err) === "ENOENT") return false;
     throw err;
   }
 

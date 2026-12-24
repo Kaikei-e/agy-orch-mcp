@@ -10,6 +10,7 @@ import {
   DEFAULT_SUBAGENT_MODEL,
   loadConfig,
 } from "./config.js";
+import { errorCode } from "./errors.js";
 import {
   defaultHooksPath,
   guardHookCommand,
@@ -147,7 +148,7 @@ async function main(): Promise<void> {
         ];
         auditLines = lines.join("\n");
       } catch (err: unknown) {
-        const code = (err as NodeJS.ErrnoException).code;
+        const code = errorCode(err);
         auditLines =
           code === "ENOENT"
             ? `Permissions audit: ${settingsPath} is not readable (file not found)`

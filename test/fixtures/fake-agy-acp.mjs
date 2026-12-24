@@ -575,6 +575,28 @@ async function handlePrompt(id, params) {
     return;
   }
 
+  if (text.startsWith("stop:") || text.includes("STOP_MAX_TOKENS_ONCE")) {
+    sendSessionUpdate(sessionId, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "partial answer" },
+    });
+    const stopReason = text.startsWith("stop:")
+      ? text.slice("stop:".length)
+      : "max_tokens";
+    sendResult(id, { stopReason });
+    return;
+  }
+
+  if (text === "null-result") {
+    sendResult(id, null);
+    return;
+  }
+
+  if (text === "string-error") {
+    writeRaw({ jsonrpc: "2.0", id, error: "backend quota exceeded" });
+    return;
+  }
+
   if (text === "spawn-grandchild") {
     const grandchild = spawn(
       process.execPath,
@@ -700,6 +722,10 @@ async function handleMessage(msg) {
   }
 
   if (method === "session/new") {
+    if (process.env.FAKE_ACP_SESSION_NEW_RESULT) {
+      sendResult(id, JSON.parse(process.env.FAKE_ACP_SESSION_NEW_RESULT));
+      return;
+    }
     const sessionId = randomUUID();
     const session = {
       sessionId,

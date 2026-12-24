@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs/promises";
+import { errorCode } from "../errors.js";
 
 export interface GateRunnerOptions {
   allowedExecutables: string[];
@@ -33,7 +34,7 @@ function killTree(child: ChildProcess, signal: NodeJS.Signals): void {
       process.kill(-child.pid, signal);
     }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ESRCH") child.kill(signal);
+    if (errorCode(error) !== "ESRCH") child.kill(signal);
   }
 }
 
@@ -107,7 +108,7 @@ export class GateRunner {
     }
     for (const key of this.options.allowedEnvKeys) {
       if (process.env[key] !== undefined) {
-        env[key] = process.env[key]!;
+        env[key] = process.env[key];
       }
     }
 

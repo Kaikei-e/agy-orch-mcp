@@ -10,6 +10,7 @@ import { chmod, lstat, readdir, rename, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { errorCode } from "./errors.js";
 
 export type IsolationMode = "full" | "install" | "off";
 
@@ -65,7 +66,7 @@ function ensureSecureDir(dir: string, uid: number | undefined): void {
   try {
     mkdirSync(dir, { mode: 0o700 });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+    if (errorCode(error) !== "EEXIST") {
       throw error;
     }
   }
@@ -140,7 +141,7 @@ export async function pruneSandboxEnvRoot(
   try {
     baseStat = await lstat(base);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    if (errorCode(error) === "ENOENT") return;
     throw error;
   }
   if (baseStat.isSymbolicLink() || !baseStat.isDirectory()) {
@@ -157,7 +158,7 @@ export async function pruneSandboxEnvRoot(
   try {
     envStat = await lstat(envRoot);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    if (errorCode(error) === "ENOENT") return;
     throw error;
   }
   if (envStat.isSymbolicLink() || !envStat.isDirectory()) {
@@ -286,7 +287,7 @@ async function makeWritableRecursive(dir: string): Promise<void> {
   try {
     st = await lstat(dir);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    if (errorCode(error) === "ENOENT") return;
     throw error;
   }
   if (st.isSymbolicLink() || !st.isDirectory()) return;
@@ -312,7 +313,7 @@ function isPidAlive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    return errorCode(error) === "EPERM";
   }
 }
 
@@ -327,7 +328,7 @@ export async function pruneEnvRoots(
   try {
     entries = await readdir(envRoot, { withFileTypes: true });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    if (errorCode(error) === "ENOENT") return;
     throw error;
   }
   const now = Date.now();
@@ -351,7 +352,7 @@ export async function pruneEnvRoots(
       try {
         st = await lstat(full);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        if (errorCode(error) === "ENOENT") continue;
         throw error;
       }
       if (!st.isDirectory() || st.isSymbolicLink()) continue;
@@ -367,7 +368,7 @@ export async function pruneEnvRoots(
         try {
           await rename(full, trashPath);
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+          if (errorCode(error) === "ENOENT") continue;
           throw error;
         }
         await removeIsolatedEnv(trashPath);

@@ -1,5 +1,6 @@
 import { GitRepository } from "./git-repository.js";
 import { OwnershipValidator } from "./ownership-validator.js";
+import { BridgeError } from "../errors.js";
 
 export interface ChangedPathEntry {
   status: string;
@@ -109,19 +110,17 @@ export class PatchCollector {
           change.path.includes("/.git/") ||
           change.path.endsWith("/.git")
         ) {
-          const err = new Error(
+          throw new BridgeError(
+            "POLICY_DENIED",
             `POLICY_DENIED: Attempt to modify git metadata at "${change.path}"`,
           );
-          (err as unknown as { code: string }).code = "POLICY_DENIED";
-          throw err;
         }
 
         if (!options.validator.isOwned(change.path, { checkFs: true })) {
-          const err = new Error(
+          throw new BridgeError(
+            "SCOPE_VIOLATION",
             `SCOPE_VIOLATION: Changed path "${change.path}" is outside declared owns or in scope.exclude`,
           );
-          (err as unknown as { code: string }).code = "SCOPE_VIOLATION";
-          throw err;
         }
 
         // For renames, the deleted old path must also be owned
@@ -129,11 +128,10 @@ export class PatchCollector {
           change.oldPath &&
           !options.validator.isOwned(change.oldPath, { checkFs: true })
         ) {
-          const err = new Error(
+          throw new BridgeError(
+            "SCOPE_VIOLATION",
             `SCOPE_VIOLATION: Renamed source path "${change.oldPath}" is outside declared owns or in scope.exclude`,
           );
-          (err as unknown as { code: string }).code = "SCOPE_VIOLATION";
-          throw err;
         }
       }
     }

@@ -158,7 +158,7 @@ export async function executeBatchTool(
 
     return {
       content: [{ type: "text", text: humanText }],
-      structuredContent: response as unknown as Record<string, unknown>,
+      structuredContent: response as unknown,
       isError: response.status === "failed",
     };
   } catch (error) {

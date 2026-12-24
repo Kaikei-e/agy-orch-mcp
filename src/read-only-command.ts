@@ -102,7 +102,7 @@ function words(segment: string): string[] {
     if (quote) {
       if (ch === quote) quote = undefined;
       else if (ch === "\\" && quote === '"' && i + 1 < segment.length)
-        current += segment[++i]!;
+        current += segment[++i];
       else current += ch;
       continue;
     }
@@ -112,7 +112,7 @@ function words(segment: string): string[] {
       continue;
     }
     if (ch === "\\" && i + 1 < segment.length) {
-      current += segment[++i]!;
+      current += segment[++i];
       inWord = true;
       continue;
     }
@@ -163,7 +163,7 @@ function readOnlyGo(args: readonly string[]): boolean {
 function readOnlyGit(args: readonly string[]): boolean {
   let i = 0;
   while (i < args.length) {
-    const arg = args[i]!;
+    const arg = args[i];
     if (arg === "-C") {
       i += 2;
       continue;

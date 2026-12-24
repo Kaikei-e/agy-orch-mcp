@@ -1,4 +1,5 @@
-import type { FailureClass } from "./failure.js";
+import type * as z from "zod/v4";
+import type { gateSpecSchema } from "../validation/schema.js";
 
 export type GateStatus =
   | "pending"
@@ -9,17 +10,7 @@ export type GateStatus =
   | "timed_out"
   | "skipped";
 
-export interface GateSpecV1 {
-  id: string;
-  after: string[];
-  command: string[]; // argv only, no shell
-  cwd?: string;
-  timeout_ms?: number;
-  on_fail?: {
-    repair_attempts?: number;
-    escalate_when?: FailureClass[];
-  };
-}
+export type GateSpecV1 = z.infer<typeof gateSpecSchema>;
 
 export interface GateResultV1 {
   id: string;
@@ -29,5 +20,6 @@ export interface GateResultV1 {
   stdout_artifact_id?: string;
   stderr_artifact_id?: string;
   failing_tests?: string[];
+  omitted_tests_count?: number;
   error?: string;
 }

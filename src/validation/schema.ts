@@ -3,7 +3,7 @@ import { MAX_TURN_SECONDS } from "../agy.js";
 import type { BatchRequestV1, FetchRequestV1 } from "../domain/ir.js";
 import { validateModelSlug } from "../policy.js";
 import { validateDag, patternsOverlap } from "./dag.js";
-import { resolveEffectiveBudget } from "../domain/limits.js";
+import { resolveEffectiveBudget, type ServerLimits } from "../domain/limits.js";
 
 const noNul = (max: number) =>
   z
@@ -87,26 +87,15 @@ export const gateSpecSchema = z
     timeout_ms: z.number().int().min(1_000).max(3_600_000).optional(),
     on_fail: z
       .object({
-        repair_attempts: z.number().int().min(0).max(5).optional(),
-        escalate_when: z
-          .array(
-            z.enum([
-              "TRANSIENT_INFRA",
-              "RATE_LIMIT",
-              "WORKER_TIMEOUT",
-              "GATE_TIMEOUT",
-              "DETERMINISTIC_TEST_FAILURE",
-              "SEMANTIC_FAILURE",
-              "SCOPE_VIOLATION",
-              "PATCH_CONFLICT",
-              "REQUIREMENT_AMBIGUITY",
-              "ARCHITECTURE_DECISION",
-              "POLICY_DENIED",
-              "BUDGET_EXHAUSTED",
-              "INTERNAL_ERROR",
-            ]),
-          )
-          .optional(),
+        repair_attempts: z
+          .number()
+          .int()
+          .min(0)
+          .max(5)
+          .optional()
+          .describe(
+            "Repair task attempts for this gate. Overrides the default of 1 and cannot exceed budget.max_repair_attempts or the server limit.",
+          ),
       })
       .strict()
       .optional(),
@@ -148,15 +137,6 @@ export const batchRequestSchema = z
           .describe(
             "Max worker CLI calls across all tasks (clamped to server limit if exceeded)",
           ),
-        max_replans: z
-          .number()
-          .int()
-          .min(0)
-          .max(5)
-          .optional()
-          .describe(
-            "Max dynamic replans on task failure (clamped to server limit if exceeded)",
-          ),
         max_repair_attempts: z
           .number()
           .int()
@@ -191,12 +171,13 @@ export const batchRequestSchema = z
       .object({
         mode: z.literal("digest").default("digest"),
         max_tokens: z.number().int().min(100).max(2_000).default(1_400),
-        include_patch_stat: z.boolean().default(true),
       })
       .strict()
       .optional(),
   })
   .strict();
+
+const MAX_PAYLOAD_BYTES = 1024 * 1024;
 
 export const selectorRegex =
   /^(task:[a-zA-Z0-9_-]+:(stdout|stderr|patch)|gate:[a-zA-Z0-9_-]+:(stdout|stderr)|manifest|digest|request|plan|events)$/;
@@ -221,7 +202,14 @@ export const fetchRequestSchema = z
       .min(1)
       .max(2 * 1024 * 1024)
       .optional(),
-    byte_offset: z.number().int().min(0).optional(),
+    byte_offset: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe(
+        "Byte position to read from. start_line, lines_returned and total_lines then count from this position.",
+      ),
   })
   .strict()
   .refine(
@@ -254,17 +242,13 @@ export function validateGlobPatterns(patterns: string[], field: string) {
   }
 }
 
-function computeRecursiveSize(obj: any): number {
+function computeRecursiveSize(value: unknown): number {
+  if (typeof value === "string") return Buffer.byteLength(value, "utf8");
+  if (typeof value === "number" || typeof value === "boolean") return 8;
+  if (typeof value !== "object" || value === null) return 0;
   let size = 0;
-  if (typeof obj === "string") {
-    size += Buffer.byteLength(obj, "utf8");
-  } else if (typeof obj === "object" && obj !== null) {
-    for (const key of Object.keys(obj)) {
-      size += Buffer.byteLength(key, "utf8");
-      size += computeRecursiveSize(obj[key]);
-    }
-  } else if (typeof obj === "number" || typeof obj === "boolean") {
-    size += 8;
+  for (const [key, child] of Object.entries(value)) {
+    size += Buffer.byteLength(key, "utf8") + computeRecursiveSize(child);
   }
   return size;
 }
@@ -312,7 +296,7 @@ export function isPatternContained(child: string, parent: string): boolean {
 
 export function validateBatchRequest(
   raw: unknown,
-  serverLimits?: any,
+  serverLimits?: ServerLimits,
 ): BatchRequestV1 {
   const parseResult = batchRequestSchema.safeParse(raw);
   if (!parseResult.success) {
@@ -320,34 +304,25 @@ export function validateBatchRequest(
       `Invalid BatchRequest: ${formatZodError(parseResult.error)}`,
     );
   }
-  const req = parseResult.data as BatchRequestV1;
+  const req: BatchRequestV1 = parseResult.data;
 
-  const totalBytes = computeRecursiveSize(raw);
-  const limit = serverLimits?.maxPayloadBytes ?? 1024 * 1024;
-  if (totalBytes > limit) {
-    throw new Error(`Payload exceeds size limit of ${limit} bytes`);
+  if (computeRecursiveSize(raw) > MAX_PAYLOAD_BYTES) {
+    throw new Error(`Payload exceeds size limit of ${MAX_PAYLOAD_BYTES} bytes`);
   }
 
   const errors: string[] = [];
+  const checkGlobs = (patterns: string[], field: string) => {
+    try {
+      validateGlobPatterns(patterns, field);
+    } catch (e) {
+      errors.push(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   for (const t of req.tasks) {
-    try {
-      validateGlobPatterns(t.scope.include, `tasks.${t.id}.scope.include`);
-    } catch (e: any) {
-      errors.push(e.message);
-    }
-    if (t.scope.exclude) {
-      try {
-        validateGlobPatterns(t.scope.exclude, `tasks.${t.id}.scope.exclude`);
-      } catch (e: any) {
-        errors.push(e.message);
-      }
-    }
-    try {
-      validateGlobPatterns(t.owns, `tasks.${t.id}.owns`);
-    } catch (e: any) {
-      errors.push(e.message);
-    }
+    checkGlobs(t.scope.include, `tasks.${t.id}.scope.include`);
+    checkGlobs(t.scope.exclude ?? [], `tasks.${t.id}.scope.exclude`);
+    checkGlobs(t.owns, `tasks.${t.id}.owns`);
 
     for (const own of t.owns) {
       const isIncluded = t.scope.include.some((inc) =>
@@ -375,16 +350,12 @@ export function validateBatchRequest(
   }
 
   if (serverLimits) {
-    if (serverLimits.maxTasks && req.tasks.length > serverLimits.maxTasks) {
+    if (req.tasks.length > serverLimits.maxTasks) {
       errors.push(
         `Task count (${req.tasks.length}) exceeds server limit (${serverLimits.maxTasks})`,
       );
     }
-    if (
-      serverLimits.maxGates &&
-      req.gates &&
-      req.gates.length > serverLimits.maxGates
-    ) {
+    if (req.gates && req.gates.length > serverLimits.maxGates) {
       errors.push(
         `Gate count (${req.gates.length}) exceeds server limit (${serverLimits.maxGates})`,
       );
@@ -416,5 +387,5 @@ export function validateFetchRequest(raw: unknown): FetchRequestV1 {
       `Invalid FetchRequest: ${formatZodError(parseResult.error)}`,
     );
   }
-  return parseResult.data as FetchRequestV1;
+  return parseResult.data;
 }

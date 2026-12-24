@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { BridgeError } from "../errors.js";
 
 export interface GitExecOptions {
   cwd?: string;
@@ -145,11 +146,10 @@ export class GitRepository {
   public async rejectIfDirty(): Promise<void> {
     const dirty = await this.checkDirty();
     if (dirty) {
-      const err = new Error(
+      throw new BridgeError(
+        "POLICY_DENIED",
         "POLICY_DENIED: Workspace is dirty. dirty_policy:reject requires a clean repository.",
       );
-      (err as unknown as { code: string }).code = "POLICY_DENIED";
-      throw err;
     }
   }
 
@@ -188,18 +188,16 @@ export class GitRepository {
   public async rejectUnsupportedFeatures(): Promise<void> {
     const { submodule, lfs } = await this.checkUnsupportedFeatures();
     if (submodule) {
-      const err = new Error(
+      throw new BridgeError(
+        "POLICY_DENIED",
         "UNSUPPORTED_LIMITATION: Git submodules are not supported in v1.",
       );
-      (err as unknown as { code: string }).code = "POLICY_DENIED";
-      throw err;
     }
     if (lfs) {
-      const err = new Error(
+      throw new BridgeError(
+        "POLICY_DENIED",
         "UNSUPPORTED_LIMITATION: Git LFS is not supported in v1.",
       );
-      (err as unknown as { code: string }).code = "POLICY_DENIED";
-      throw err;
     }
   }
 
@@ -225,7 +223,7 @@ export class GitRepository {
     const env: Record<string, string> = { NO_COLOR: "1" };
     for (const key of this.allowedEnvKeys) {
       if (process.env[key] !== undefined) {
-        env[key] = process.env[key]!;
+        env[key] = process.env[key];
       }
     }
     if (options?.env) {
@@ -257,7 +255,7 @@ export class GitRepository {
       } catch (err) {
         resolve({
           stdout: "",
-          stderr: (err as Error).message || String(err),
+          stderr: err instanceof Error ? err.message : String(err),
           exitCode: 1,
         });
         return;

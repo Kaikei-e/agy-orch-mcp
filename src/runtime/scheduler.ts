@@ -62,6 +62,7 @@ import { inspectPatchForSecrets } from "../artifacts/redaction.js";
 import { createMetricsTracker, finalizeMetrics } from "../telemetry/metrics.js";
 import { TelemetryLogger } from "../telemetry/events.js";
 import {
+  CapacityExceededError,
   buildDeterministicDigest,
   estimateMinimalDigestTokens,
 } from "../digest/deterministic.js";
@@ -169,6 +170,7 @@ export class Scheduler {
   private readonly wallTimeMs: number;
   private readonly telemetry: TelemetryLogger;
   private readonly budgetAdjustments: BudgetAdjustment[];
+  private readonly maxGateRepairs: number;
 
   constructor(private readonly opts: SchedulerOptions) {
     this.traceId = opts.traceId ?? `tr_${randomUUID().slice(0, 8)}`;
@@ -218,6 +220,11 @@ export class Scheduler {
         ? opts.request.budget_adjustments
         : adjustments;
     this.budget = new BudgetTracker(budgetFromV1(effective));
+    // Without an explicit batch budget, a gate may ask for more than the default.
+    this.maxGateRepairs =
+      opts.request.budget?.max_repair_attempts === undefined
+        ? limits.maxRepairAttempts
+        : effective.max_repair_attempts;
     this.wallTimeMs = effective.wall_time_ms;
 
     // Wall-time cancellation
@@ -601,7 +608,7 @@ export class Scheduler {
       } catch (digestErr) {
         // Do not wrap CAPACITY_EXCEEDED as fake STORAGE_ERROR
         if (
-          (digestErr as any)?.code === "CAPACITY_EXCEEDED" ||
+          digestErr instanceof CapacityExceededError ||
           String(digestErr).includes("CAPACITY_EXCEEDED")
         ) {
           throw digestErr;
@@ -665,7 +672,7 @@ export class Scheduler {
     } catch (err: unknown) {
       const errorMsg = err instanceof Error ? err.message : String(err);
       const isCapacityExceeded =
-        (err as any)?.code === "CAPACITY_EXCEEDED" ||
+        err instanceof CapacityExceededError ||
         errorMsg.includes("CAPACITY_EXCEEDED");
       const isPolicyDenied = errorMsg.includes("POLICY_DENIED");
       const failureCode: FailureClass = isCapacityExceeded
@@ -682,7 +689,8 @@ export class Scheduler {
         });
       }
 
-      const errorRecoveryPointer = (err as any)?.recovery_pointer;
+      const errorRecoveryPointer =
+        err instanceof CapacityExceededError ? err.recovery_pointer : undefined;
 
       // Cancel any unintegrated or unfinished tasks
       for (const [id, t] of this.state.getAllTasks()) {
@@ -1234,7 +1242,7 @@ export class Scheduler {
   private handleTaskFailure(
     taskId: string,
     failure: {
-      code: any;
+      code: FailureClass;
       message: string;
       hostDecisionRequired: boolean;
     },
@@ -1400,6 +1408,7 @@ export class Scheduler {
 
       gate.exitCode = gateResult.exitCode;
       gate.durationMs = gateResult.durationMs;
+      gate.error = undefined;
 
       // Save gate artifacts
       try {
@@ -1528,10 +1537,16 @@ export class Scheduler {
         }
 
         // Check if repair can be executed
+        const repairLimit = Math.min(
+          gate.spec.on_fail?.repair_attempts ??
+            this.budget.limits.maxRepairAttempts,
+          this.maxGateRepairs,
+        );
         if (
-          this.budget.consumeRepairAttempt(gateId) &&
+          this.budget.consumeRepairAttempt(gateId, repairLimit) &&
           this.budget.reserveWorkerCall()
         ) {
+          this.metrics.workerCalls++;
           this.metrics.retries++;
           gate.repairAttempts++;
           this.state.logRetry(gateId, gateFailure.code, "gate repair attempt");
@@ -1593,6 +1608,14 @@ export class Scheduler {
             repairTier,
           );
 
+          const reportFailedRepair = (reason: string) => {
+            this.unresolved.push({
+              code: gateFailure.code,
+              message: `${gateFailure.message}; repair attempt ${gate.repairAttempts} failed: ${reason}`,
+              gate_id: gateId,
+              host_decision_required: gateFailure.hostDecisionRequired,
+            });
+          };
           let repairWorktreePath = "";
           try {
             repairWorktreePath = await worktreeManager.createDetachedWorktree(
@@ -1681,20 +1704,14 @@ export class Scheduler {
                 }
               }
             } else {
-              this.unresolved.push({
-                code: gateFailure.code,
-                message: gateFailure.message,
-                gate_id: gateId,
-                host_decision_required: gateFailure.hostDecisionRequired,
-              });
+              reportFailedRepair(
+                repairRes.message ?? `worker ${repairRes.status}`,
+              );
             }
-          } catch {
-            this.unresolved.push({
-              code: gateFailure.code,
-              message: gateFailure.message,
-              gate_id: gateId,
-              host_decision_required: gateFailure.hostDecisionRequired,
-            });
+          } catch (err) {
+            reportFailedRepair(
+              err instanceof Error ? err.message : String(err),
+            );
           } finally {
             this.budget.releaseSlot();
             if (repairWorktreePath) {

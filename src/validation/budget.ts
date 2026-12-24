@@ -26,18 +26,6 @@ export function resolveEffectiveBudget(
     });
   }
 
-  const requestedReplans = requested?.max_replans ?? 1;
-  if (
-    requested?.max_replans !== undefined &&
-    requested.max_replans > limits.maxReplans
-  ) {
-    adjustments.push({
-      field: "max_replans",
-      requested: requested.max_replans,
-      applied: limits.maxReplans,
-    });
-  }
-
   const requestedRepairs = requested?.max_repair_attempts ?? 1;
   if (
     requested?.max_repair_attempts !== undefined &&
@@ -77,26 +65,10 @@ export function resolveEffectiveBudget(
 
   const effective: Required<BudgetV1> = {
     max_worker_calls: Math.min(requestedWorkerCalls, limits.maxWorkerCalls),
-    max_replans: Math.min(requestedReplans, limits.maxReplans),
     max_repair_attempts: Math.min(requestedRepairs, limits.maxRepairAttempts),
     max_parallelism: Math.min(requestedParallelism, limits.maxParallelism),
     wall_time_ms: Math.min(requestedWallTime, limits.maxWallTimeMs),
   };
 
   return { effective, adjustments };
-}
-
-export function validateTotalStringBytes(
-  values: string[],
-  maxBytes = DEFAULT_SERVER_LIMITS.maxTotalStringBytes,
-): void {
-  let total = 0;
-  for (const s of values) {
-    total += Buffer.byteLength(s, "utf8");
-    if (total > maxBytes) {
-      throw new Error(
-        `Total input string payload (${total} bytes) exceeds limit of ${maxBytes} bytes`,
-      );
-    }
-  }
 }
